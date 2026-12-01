@@ -468,7 +468,7 @@ let routing_and_notices context path =
 
 let () =
   let Sdl3.{ major; minor; patch } = Sdl3_mixer.version () in
-  check ((major, minor, patch) >= (3, 2, 4)) "Minimum SDL_mixer version";
+  check ((major, minor, patch) >= (3, 2, 6)) "Minimum SDL_mixer version";
   selected_device ();
   Sdl3.with_init [] (fun sdl ->
       with_init sdl (fun context ->

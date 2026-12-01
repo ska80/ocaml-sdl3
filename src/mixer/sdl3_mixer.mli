@@ -1,4 +1,4 @@
-(** A binding for SDL3_mixer 3.2.4 or later. SDL3_mixer uses tracks, not
+(** A binding for SDL3_mixer 3.2.6 or later. SDL3_mixer uses tracks, not
     SDL2_mixer channels. Call these functions on the main thread, except
     [version], which is safe on any thread. *)
 

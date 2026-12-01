@@ -41,7 +41,7 @@ Use these versions or later at build time and run time. Install only the add-ons
 | --- | --- |
 | SDL3 | 3.4.20 |
 | SDL3_image | 3.4.8 |
-| SDL3_mixer | 3.2.4 |
+| SDL3_mixer | 3.2.6 |
 | SDL3_ttf | 3.2.2 |
 
 If you use `opam`, install the build tools in the active switch, which is your selected OCaml

@@ -2,9 +2,9 @@
 
 #include <SDL3_mixer/SDL_mixer.h>
 
-#define OSDL_MIN_MIXER_VERSION SDL_VERSIONNUM(3, 2, 4)
+#define OSDL_MIN_MIXER_VERSION SDL_VERSIONNUM(3, 2, 6)
 #if SDL_MIXER_VERSION < OSDL_MIN_MIXER_VERSION
-    #error "Use SDL_mixer 3.2.4 or later to build Sdl3_mixer"
+    #error "Use SDL_mixer 3.2.6 or later to build Sdl3_mixer"
 #endif
 
 /* SDL_mixer context. */
@@ -406,32 +406,14 @@ CAMLprim value osdl_mixer_track_set_stereo(value track, value gains) {
             caml_invalid_argument("Stereo panning needs at least two output channels");
     }
 
-    /* Changing the mode can change the size of each track frame. Do not change
-     * it between the mixer's size calculation and its read of the track. */
+    /* Keep the mixer format stable while changing the track format. The
+     * device format change watcher also takes the mixer lock. */
     MIX_LockMixer(m);
     bool ok = MIX_SetTrackStereo(t, requested);
     MIX_UnlockMixer(m);
 
     osdl_check(ok, "MIX_SetTrackStereo");
     return Val_unit;
-}
-
-/* Called with the mixer locked. */
-static const char* mixer_set_position(MIX_Track* track, const MIX_Point3D* position) {
-    if (!MIX_SetTrack3DPosition(track, position)) return "MIX_SetTrack3DPosition";
-    if (position && position->y == position->z) {
-        MIX_Point3D actual;
-        if (!MIX_GetTrack3DPosition(track, &actual)) return "MIX_GetTrack3DPosition";
-        if (actual.y != position->y) {
-            /* SDL_mixer 3.2.4 can skip a Y-only change when the new Y equals Z.
-             * Change X briefly without mixing at that point. */
-            MIX_Point3D step = *position;
-            step.x           = step.x == 0 ? 1.0f : 0.0f;
-            if (!MIX_SetTrack3DPosition(track, &step) || !MIX_SetTrack3DPosition(track, position))
-                return "MIX_SetTrack3DPosition";
-        }
-    }
-    return NULL;
 }
 
 CAMLprim value osdl_mixer_track_set_3d_position(value track, value position) {
@@ -460,11 +442,12 @@ CAMLprim value osdl_mixer_track_set_3d_position(value track, value position) {
         requested = &point;
     }
 
+    /* Keep the mixer format and speaker table stable during this update. */
     MIX_LockMixer(m);
-    const char* failure = mixer_set_position(t, requested);
+    bool ok = MIX_SetTrack3DPosition(t, requested);
     MIX_UnlockMixer(m);
 
-    if (failure) osdl_fail(failure);
+    osdl_check(ok, "MIX_SetTrack3DPosition");
     return Val_unit;
 }
 

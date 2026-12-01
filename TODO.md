@@ -1,7 +1,7 @@
 # Remaining work
 
 The Linux suite passed with the libraries installed in `/usr/local`: SDL 3.4.20, SDL3_image 3.4.8,
-SDL3_mixer 3.2.4, and SDL3_ttf 3.2.2.
+SDL3_mixer 3.2.6, and SDL3_ttf 3.2.2.
 
 ## Roadmap
 
@@ -42,9 +42,9 @@ Keep the workarounds in [`src/mixer/mixer_stubs.c`](src/mixer/mixer_stubs.c) for
 that need them.
 
 - [ ] Recheck forced stereo when SDL_mixer releases a fix. In
-      [3.2.4](https://github.com/libsdl-org/SDL_mixer/blob/release-3.2.4/src/SDL_mixer.c#L506-L525),
+      [3.2.6](https://github.com/libsdl-org/SDL_mixer/blob/release-3.2.6/src/SDL_mixer.c#L506-L525),
       `MixForcedStereoFloat32Audio` writes two channels into a mono output buffer.
-      [`MixerCallback`](https://github.com/libsdl-org/SDL_mixer/blob/release-3.2.4/src/SDL_mixer.c#L551-L608)
+      [`MixerCallback`](https://github.com/libsdl-org/SDL_mixer/blob/release-3.2.6/src/SDL_mixer.c#L551-L613)
       also gives the temporary input buffer room for only one channel.  `Track.set_stereo` therefore
       requires a memory mixer with at least two channels.  When a fix ships, limit this check to
       affected versions. Test mixing to a mono memory buffer. Before allowing device mixers, test a
