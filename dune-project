@@ -1,6 +1,6 @@
 (lang dune 3.25)
 (name ocaml-sdl3)
-(version 0.1.0)
+(version 0.1.1)
 (authors "Kamil Shakirov")
 (maintainers "Kamil Shakirov <kamils80@gmail.com>")
 (license MIT)
