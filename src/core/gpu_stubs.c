@@ -558,6 +558,28 @@ CAMLprim value osdl_gpu_create_texture_byte(value* argv, int argc) {
     return osdl_gpu_create_texture(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]);
 }
 
+static SDL_GPUTextureUsageFlags osdl_gpu_compute_image_usage(value usage) {
+    /* Compute.Images.usage: Storage | Sampled_output. SDL does not allow
+     * combining sampling with storage reads on the same texture. */
+    return SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE |
+           (Int_val(usage) == 0 ? SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ
+                                : SDL_GPU_TEXTUREUSAGE_SAMPLER);
+}
+
+CAMLprim value osdl_gpu_supports_compute_image_format(value device, value format, value usage) {
+    SDL_GPUDevice* d = osdl_live(device);
+    return Val_bool(SDL_GPUTextureSupportsFormat(d, osdl_gpu_texture_formats[Int_val(format)],
+                                                 SDL_GPU_TEXTURETYPE_2D,
+                                                 osdl_gpu_compute_image_usage(usage)));
+}
+
+CAMLprim value osdl_gpu_create_compute_image(value device, value format, value usage, value width,
+                                             value height) {
+    return osdl_gpu_create_image(device, width, height, 1,
+                                 osdl_gpu_texture_formats[Int_val(format)],
+                                 osdl_gpu_compute_image_usage(usage));
+}
+
 CAMLprim value osdl_gpu_create_depth_target(value device, value format, value width, value height) {
     return osdl_gpu_create_image(device, width, height, 1, osdl_gpu_depth_formats[Int_val(format)],
                                  SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
@@ -1429,7 +1451,10 @@ enum {
     GPU_COMPUTE_READS = 2,
     GPU_COMPUTE_WRITES,
     GPU_COMPUTE_UNIFORM_MASK,
+    GPU_COMPUTE_READ_IMAGES,
+    GPU_COMPUTE_WRITE_IMAGES,
     GPU_COMPUTE_UNIFORM_SHIFT = 2 * GPU_MAX_UNIFORMS,
+    GPU_MAX_COMPUTE_IMAGES    = 8,
     GPU_MAX_COMPUTE_BUFFERS   = 8,
     GPU_MAX_COMPUTE_THREADS   = 128,
     GPU_MAX_COMPUTE_GROUPS    = 65535,
@@ -1441,9 +1466,10 @@ static Uint32 osdl_gpu_compute_dimension(value size, Uint32 limit, const char* m
     return n;
 }
 
-CAMLprim value osdl_gpu_create_compute_pipeline(value device, value format, value entrypoint,
-                                                value read_only, value read_write, value uniforms,
-                                                value threads, value code) {
+static value osdl_gpu_make_compute_pipeline(value device, value format, value entrypoint,
+                                            value read_only, value read_write, value uniforms,
+                                            value threads, value code, int read_images,
+                                            int write_images) {
     CAMLparam5(device, format, entrypoint, read_only, read_write);
     CAMLxparam3(uniforms, threads, code);
     CAMLlocal2(cell, handle);
@@ -1463,32 +1489,60 @@ CAMLprim value osdl_gpu_create_compute_pipeline(value device, value format, valu
     if (x * y * z > GPU_MAX_COMPUTE_THREADS) caml_invalid_argument(limit);
 
     cell   = osdl_new_cell(device, &osdl_handle_ops);
-    handle = caml_alloc_5(0, cell, device, Val_int(reads), Val_int(writes),
-                          Val_int((1u << uniform_count) - 1));
+    handle = caml_alloc_7(0, cell, device, Val_int(reads), Val_int(writes),
+                          Val_int((1u << uniform_count) - 1), Val_int(read_images),
+                          Val_int(write_images));
 
     SDL_GPUDevice*       d      = osdl_live(device);
     osdl_gpu_shader_code source = osdl_gpu_shader_source(d, format, entrypoint, code);
 
     SDL_GPUComputePipelineCreateInfo info = {
-        .code_size                     = source.size,
-        .code                          = source.code,
-        .entrypoint                    = source.entrypoint,
-        .format                        = source.format,
-        .num_readonly_storage_buffers  = (Uint32)reads,
-        .num_readwrite_storage_buffers = (Uint32)writes,
-        .num_uniform_buffers           = (Uint32)uniform_count,
-        .threadcount_x                 = x,
-        .threadcount_y                 = y,
-        .threadcount_z                 = z,
+        .code_size                      = source.size,
+        .code                           = source.code,
+        .entrypoint                     = source.entrypoint,
+        .format                         = source.format,
+        .num_readonly_storage_textures  = (Uint32)read_images,
+        .num_readwrite_storage_textures = (Uint32)write_images,
+        .num_readonly_storage_buffers   = (Uint32)reads,
+        .num_readwrite_storage_buffers  = (Uint32)writes,
+        .num_uniform_buffers            = (Uint32)uniform_count,
+        .threadcount_x                  = x,
+        .threadcount_y                  = y,
+        .threadcount_z                  = z,
     };
     SDL_GPUComputePipeline* ptr = SDL_CreateGPUComputePipeline(d, &info);
     CAMLreturn(osdl_publish(handle, ptr, "SDL_CreateGPUComputePipeline"));
+}
+
+CAMLprim value osdl_gpu_create_compute_pipeline(value device, value format, value entrypoint,
+                                                value read_only, value read_write, value uniforms,
+                                                value threads, value code) {
+    return osdl_gpu_make_compute_pipeline(device, format, entrypoint, read_only, read_write,
+                                          uniforms, threads, code, 0, 0);
 }
 
 CAMLprim value osdl_gpu_create_compute_pipeline_byte(value* argv, int argc) {
     (void)argc;
     return osdl_gpu_create_compute_pipeline(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5],
                                             argv[6], argv[7]);
+}
+
+CAMLprim value osdl_gpu_create_compute_image_pipeline(value device, value format, value entrypoint,
+                                                      value read_images, value write_images,
+                                                      value read_only, value read_write,
+                                                      value uniforms, value threads, value code) {
+    int reads  = osdl_gpu_shader_count(read_images, GPU_MAX_COMPUTE_IMAGES,
+                                       "Read-only compute image count must be in [0, 8]");
+    int writes = osdl_gpu_shader_count(write_images, GPU_MAX_COMPUTE_IMAGES,
+                                       "Write-only compute image count must be in [0, 8]");
+    return osdl_gpu_make_compute_pipeline(device, format, entrypoint, read_only, read_write,
+                                          uniforms, threads, code, reads, writes);
+}
+
+CAMLprim value osdl_gpu_create_compute_image_pipeline_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_create_compute_image_pipeline(argv[0], argv[1], argv[2], argv[3], argv[4],
+                                                  argv[5], argv[6], argv[7], argv[8], argv[9]);
 }
 
 CAMLprim value osdl_gpu_release_compute_pipeline(value pipeline) {
@@ -1564,8 +1618,41 @@ CAMLprim value osdl_gpu_push_compute_uniform_data(value buffer, value slot, valu
     return Val_unit;
 }
 
-CAMLprim value osdl_gpu_dispatch_compute(value buffer, value pipeline, value reads, value writes,
-                                         value groups) {
+static SDL_GPUTexture* osdl_gpu_compute_image(value device, value image,
+                                              SDL_GPUTextureUsageFlags usage) {
+    SDL_GPUTexture* native = osdl_gpu_live_texture(image);
+    if (osdl_parent(image) != device)
+        caml_invalid_argument("Use images from the command buffer's GPU device");
+    if (!(osdl_gpu_image_usage(image) & usage))
+        caml_invalid_argument("The GPU image does not support this compute use");
+    return native;
+}
+
+static void osdl_gpu_compute_image_bindings(value device, value reads, mlsize_t read_count,
+                                            value writes, mlsize_t write_count,
+                                            SDL_GPUTexture**                       input,
+                                            SDL_GPUStorageTextureReadWriteBinding* output) {
+    for (mlsize_t i = 0; i < read_count; ++i)
+        input[i] = osdl_gpu_compute_image(device, Field(reads, i),
+                                          SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ);
+    for (mlsize_t i = 0; i < write_count; ++i) {
+        /* Gpu.Compute.Images.image_write: image, cycle. */
+        value           binding = Field(writes, i);
+        SDL_GPUTexture* dst     = osdl_gpu_compute_image(device, Field(binding, 0),
+                                                         SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE);
+        for (mlsize_t j = 0; j < read_count; ++j)
+            if (dst == input[j])
+                caml_invalid_argument("Do not bind one compute image for both reading and writing");
+        for (mlsize_t j = 0; j < i; ++j)
+            if (dst == output[j].texture)
+                caml_invalid_argument("Use distinct writable compute images");
+        output[i] = (SDL_GPUStorageTextureReadWriteBinding){.texture = dst,
+                                                            .cycle   = Bool_val(Field(binding, 1))};
+    }
+}
+
+static value osdl_gpu_dispatch(value buffer, value pipeline, value read_images, value write_images,
+                               value reads, value writes, value groups) {
     SDL_GPUCommandBuffer*   commands = osdl_gpu_commands_without_pass(buffer);
     SDL_GPUComputePipeline* compute  = osdl_live(pipeline);
     value                   device   = osdl_parent(buffer);
@@ -1578,6 +1665,11 @@ CAMLprim value osdl_gpu_dispatch_compute(value buffer, value pipeline, value rea
         write_count != (mlsize_t)Int_val(Field(pipeline, GPU_COMPUTE_WRITES)))
         caml_invalid_argument(
             "Supply all read-only and read-write buffers declared by the compute pipeline");
+    mlsize_t image_reads  = Is_long(read_images) ? 0 : Wosize_val(read_images);
+    mlsize_t image_writes = Is_long(write_images) ? 0 : Wosize_val(write_images);
+    if (image_reads != (mlsize_t)Int_val(Field(pipeline, GPU_COMPUTE_READ_IMAGES)) ||
+        image_writes != (mlsize_t)Int_val(Field(pipeline, GPU_COMPUTE_WRITE_IMAGES)))
+        caml_invalid_argument("Supply all images declared by the compute pipeline");
     unsigned required = (unsigned)Int_val(Field(pipeline, GPU_COMPUTE_UNIFORM_MASK));
     unsigned provided =
         (unsigned)Int_val(Field(buffer, GPU_COMMAND_UNIFORMS)) >> GPU_COMPUTE_UNIFORM_SHIFT;
@@ -1613,15 +1705,39 @@ CAMLprim value osdl_gpu_dispatch_compute(value buffer, value pipeline, value rea
                                                            .cycle  = Bool_val(Field(binding, 1))};
     }
 
+    SDL_GPUTexture*                       input_images[GPU_MAX_COMPUTE_IMAGES];
+    SDL_GPUStorageTextureReadWriteBinding output_images[GPU_MAX_COMPUTE_IMAGES];
+    osdl_gpu_compute_image_bindings(device, read_images, image_reads, write_images, image_writes,
+                                    input_images, output_images);
+
     /* End the pass after each dispatch so a later dispatch can read its writes. */
-    SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(
-        commands, NULL, 0, write_count ? output : NULL, (Uint32)write_count);
+    SDL_GPUComputePass* pass =
+        SDL_BeginGPUComputePass(commands, image_writes ? output_images : NULL, (Uint32)image_writes,
+                                write_count ? output : NULL, (Uint32)write_count);
     if (!pass) osdl_fail("SDL_BeginGPUComputePass");
     SDL_BindGPUComputePipeline(pass, compute);
+    if (image_reads) SDL_BindGPUComputeStorageTextures(pass, 0, input_images, (Uint32)image_reads);
     if (read_count) SDL_BindGPUComputeStorageBuffers(pass, 0, input, (Uint32)read_count);
     SDL_DispatchGPUCompute(pass, x, y, z);
     SDL_EndGPUComputePass(pass);
     return Val_unit;
+}
+
+CAMLprim value osdl_gpu_dispatch_compute(value buffer, value pipeline, value reads, value writes,
+                                         value groups) {
+    return osdl_gpu_dispatch(buffer, pipeline, Val_unit, Val_unit, reads, writes, groups);
+}
+
+CAMLprim value osdl_gpu_dispatch_compute_images(value buffer, value pipeline, value read_images,
+                                                value write_images, value reads, value writes,
+                                                value groups) {
+    return osdl_gpu_dispatch(buffer, pipeline, read_images, write_images, reads, writes, groups);
+}
+
+CAMLprim value osdl_gpu_dispatch_compute_images_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_dispatch_compute_images(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5],
+                                            argv[6]);
 }
 
 /* SDL consumes a command buffer on submission, even if the call fails. */

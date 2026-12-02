@@ -18,8 +18,9 @@ color](docs/gpu.md#smooth-triangle-edges) into a texture or directly into a wind
 single-sample passes can [write several color textures](docs/gpu.md#draw-to-several-color-targets)
 at once. [Compute shaders](docs/gpu.md#run-a-compute-shader) can read and write storage buffers.
 Vertex and fragment shaders can [read shared storage](docs/gpu.md#read-storage-while-drawing)
-directly. Use a GPU buffer copy if the draw needs vertex or index buffers. Compute textures and
-indirect dispatch remain open.
+directly. Use a GPU buffer copy if the draw needs vertex or index buffers. Compute passes can
+also [read and write 2D images](docs/gpu.md#run-compute-on-textures). Indirect dispatch remains
+open.
 
 ## SDL core compatibility follow-ups
 

@@ -1803,6 +1803,86 @@ module Gpu : sig
         writable buffer cannot also appear in [reads] or another write slot.
         Each group count is in [1, 65535]. The shader must keep its accesses
         inside the buffers and synchronize accesses within the dispatch. *)
+
+    module Images : sig
+      (** Read and write 2D textures in compute passes. Use separate textures
+          for reading and writing within a dispatch. *)
+
+      type readable
+
+      type sampleable
+
+      type 'kind image
+
+      type _ usage =
+        | Storage : readable usage
+            (** Read or write in different compute passes. Cannot be sampled. *)
+        | Sampled_output : sampleable usage
+            (** Write in compute and sample in a later graphics pass. *)
+
+      type image_write
+
+      type pipeline
+
+      val supports_format :
+        device -> format:texture_format -> usage:'kind usage -> bool
+      (** Test support for the format and usage on the device. *)
+
+      val create :
+        device ->
+        format:texture_format ->
+        usage:'kind usage ->
+        w:int ->
+        h:int ->
+        'kind image
+      (** Create a single-level, single-sample image. Width and height must be
+          in [1, 16384]. Initialize the image before reading its pixels. *)
+
+      val as_texture : 'kind image -> texture
+      (** Use the same handle in copies, readback, and, for [Sampled_output],
+          graphics sampling. This is not a color target. Release it with
+          {!Gpu.release_texture}. That call closes both views. *)
+
+      val write : ?cycle:bool -> 'kind image -> image_write
+      (** Select an image for a write-only shader slot. Cycling defaults to off.
+          If enabled, write any pixels that later passes read. *)
+
+      val create_pipeline :
+        device ->
+        format:shader_format ->
+        ?entrypoint:string ->
+        ?read_only_images:int ->
+        ?write_only_images:int ->
+        ?read_only_buffers:int ->
+        ?read_write_buffers:int ->
+        ?uniform_buffers:int ->
+        threads:int * int * int ->
+        string ->
+        pipeline
+      (** Like {!Compute.create_pipeline}, with up to eight read-only and eight
+          write-only 2D images. Image counts default to zero. Do not declare
+          samplers or read from write-only slots. In SPIR-V, put read-only
+          images before read-only buffers in set 0 and write-only images before
+          read-write buffers in set 1. Uniforms use set 2. *)
+
+      val release_pipeline : pipeline -> unit
+      (** Release the pipeline, as in {!Compute.release_pipeline}. *)
+
+      val dispatch :
+        command_buffer ->
+        pipeline ->
+        read_images:readable image array ->
+        write_images:image_write array ->
+        reads:storage buffer array ->
+        writes:write_binding array ->
+        groups:int * int * int ->
+        unit
+      (** Record one compute pass, as in {!Compute.dispatch}. Supply each
+          resource array in slot order on the same device. Do not bind one image
+          for both reading and writing, or in two write slots. Use
+          {!Compute.push_uniform_data} for uniform slots. The shader must keep
+          its accesses inside the images and buffers. *)
+    end
   end
 
   module Storage : sig

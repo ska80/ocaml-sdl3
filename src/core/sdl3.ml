@@ -1291,6 +1291,68 @@ module Gpu = struct
       writes:write_binding array ->
       groups:int * int * int ->
       unit = "osdl_gpu_dispatch_compute"
+
+    module Images = struct
+      type readable
+
+      type sampleable
+
+      type 'kind image = texture
+
+      type _ usage =
+        | Storage : readable usage
+        | Sampled_output : sampleable usage
+
+      type image_write = { image : texture; cycle : bool }
+
+      type pipeline
+
+      external supports_format :
+        device -> format:texture_format -> usage:'kind usage -> bool
+        = "osdl_gpu_supports_compute_image_format"
+
+      external create :
+        device ->
+        format:texture_format ->
+        usage:'kind usage ->
+        w:int ->
+        h:int ->
+        'kind image = "osdl_gpu_create_compute_image"
+
+      let as_texture image = image
+
+      let write ?(cycle = false) image = { image; cycle }
+
+      external create_pipeline :
+        device ->
+        format:shader_format ->
+        ?entrypoint:string ->
+        ?read_only_images:int ->
+        ?write_only_images:int ->
+        ?read_only_buffers:int ->
+        ?read_write_buffers:int ->
+        ?uniform_buffers:int ->
+        threads:int * int * int ->
+        string ->
+        pipeline
+        = "osdl_gpu_create_compute_image_pipeline_byte"
+          "osdl_gpu_create_compute_image_pipeline"
+
+      external release_pipeline : pipeline -> unit
+        = "osdl_gpu_release_compute_pipeline"
+
+      external dispatch :
+        command_buffer ->
+        pipeline ->
+        read_images:readable image array ->
+        write_images:image_write array ->
+        reads:storage buffer array ->
+        writes:write_binding array ->
+        groups:int * int * int ->
+        unit
+        = "osdl_gpu_dispatch_compute_images_byte"
+          "osdl_gpu_dispatch_compute_images"
+    end
   end
 
   module Storage = struct

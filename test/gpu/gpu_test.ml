@@ -1202,6 +1202,128 @@ let uniform_coordinates x y u v =
     [ x; y; u; v ];
   packed_bytes bytes
 
+let compute_images device =
+  let open Gpu in
+  let module Images = Compute.Images in
+  let format = Rgba8_unorm in
+  let supports usage = Images.supports_format device ~format ~usage in
+  if not (supports Storage && supports Sampled_output) then
+    Printf.eprintf
+      "Skipping compute images: RGBA8 image usages are not supported\n%!"
+  else
+    let w = 3 and h = 2 in
+    let with_image usage f =
+      using
+        (fun image -> release_texture (Images.as_texture image))
+        (Images.create device ~format ~usage ~w ~h)
+        f
+    in
+    let@ source = with_image Storage in
+    let@ output = with_image Sampled_output in
+    let source_texture = Images.as_texture source in
+    let output_texture = Images.as_texture output in
+    check (texture_size output_texture = (w, h)) "Compute image size";
+    check (texture_format output_texture = format) "Compute image format";
+    invalid (fun () -> Images.create device ~format ~usage:Storage ~w:0 ~h);
+    let@ paint = using release_buffer (Compute.create_buffer device ~size:16) in
+    let@ upload =
+      using release_upload_buffer (create_upload_buffer device ~size:16)
+    in
+    let params = Bytes.create 16 in
+    List.iteri
+      (fun i n -> Bytes.set_int32_ne params (4 * i) (Int32.of_int n))
+      [ 31; 73; 129; 255 ];
+    write_upload_buffer upload (packed_bytes params);
+    let fill_code = shader_code "image_fill.comp.spv" in
+    invalid (fun () ->
+        Images.create_pipeline device ~format:Spirv ~threads:(2, 2, 1)
+          ~write_only_images:9 fill_code);
+    let@ fill =
+      using Images.release_pipeline
+        (Images.create_pipeline device ~format:Spirv ~threads:(2, 2, 1)
+           ~read_only_buffers:1 ~write_only_images:1 fill_code)
+    in
+    let@ transform =
+      using Images.release_pipeline
+        (Images.create_pipeline device ~format:Spirv ~threads:(2, 2, 1)
+           ~read_only_images:1 ~write_only_images:1
+           (shader_code "image_transform.comp.spv"))
+    in
+    let@ vertex =
+      using release_shader
+        (create_shader device ~stage:Vertex ~format:Spirv ~samplers:1
+           ~uniform_buffers:1
+           (shader_code "resources.vert.spv"))
+    in
+    let@ fragment =
+      using release_shader
+        (create_shader device ~stage:Fragment ~format:Spirv ~samplers:2
+           ~uniform_buffers:1
+           (shader_code "resources.frag.spv"))
+    in
+    let@ pipeline =
+      using release_graphics_pipeline
+        (create_graphics_pipeline device ~format ~vertex ~fragment
+           ~primitive:Triangle_list)
+    in
+    let@ sampler =
+      using release_sampler (create_sampler device ~filter:Nearest)
+    in
+    let@ rendered =
+      using release_texture
+        (create_texture device ~format ~usage:Color_target ~w ~h)
+    in
+    let groups = (2, 1, 1) in
+    submit_gpu device (fun commands ->
+        invalid (fun () ->
+            begin_render_pass commands ~target:output_texture ~load:Dont_care);
+        with_copy_pass commands (fun pass ->
+            upload_to_buffer pass ~src:upload ~dst:paint ~size:16);
+        invalid (fun () ->
+            Images.dispatch commands fill ~read_images:[||] ~write_images:[||]
+              ~reads:[| paint |] ~writes:[||] ~groups);
+        Images.dispatch commands fill ~read_images:[||]
+          ~write_images:[| Images.write source |]
+          ~reads:[| paint |] ~writes:[||] ~groups;
+        invalid (fun () ->
+            Images.dispatch commands transform ~read_images:[| source |]
+              ~write_images:[| Images.write source |]
+              ~reads:[||] ~writes:[||] ~groups);
+        Images.dispatch commands transform ~read_images:[| source |]
+          ~write_images:[| Images.write ~cycle:true output |]
+          ~reads:[||] ~writes:[||] ~groups;
+        let coords = uniform_coordinates 0.5 0.5 0.5 0.5 in
+        with_color_pass commands ~target:rendered
+          ~load:(Clear (Color.rgb 0 0 0))
+          (fun pass ->
+            bind_graphics_pipeline pass pipeline;
+            invalid (fun () ->
+                bind_samplers pass ~stage:Vertex [| (source_texture, sampler) |]);
+            bind_samplers pass ~stage:Vertex [| (output_texture, sampler) |];
+            bind_samplers pass ~stage:Fragment
+              [| (output_texture, sampler); (output_texture, sampler) |];
+            push_uniform_data commands ~stage:Vertex ~slot:0
+              (uniform_coordinates 0.5 0.5 0. 0.);
+            push_uniform_data commands ~stage:Fragment ~slot:0 coords;
+            draw_primitives pass ~vertices:3));
+    check
+      (color_target_matches device source_texture (Color.rgb 31 73 129)
+         ~tolerance:1)
+      "A compute shader writes an image from a storage buffer";
+    check
+      (color_target_matches device output_texture (Color.rgb 129 31 182)
+         ~tolerance:1)
+      "A later compute dispatch reads the image and writes a sampleable result";
+    check
+      (color_target_matches device rendered (Color.rgb 129 129 129) ~tolerance:1)
+      "Graphics shaders sample the compute output without a copy";
+    release_texture output_texture;
+    using cancel_command_buffer (acquire_command_buffer device) (fun commands ->
+        invalid (fun () ->
+            Images.dispatch commands transform ~read_images:[| source |]
+              ~write_images:[| Images.write output |]
+              ~reads:[||] ~writes:[||] ~groups))
+
 let depth_targets device context =
   let open Gpu in
   let format = Depth.D16_unorm in
@@ -3485,6 +3607,7 @@ let () =
           if List.mem Gpu.Spirv (Gpu.shader_formats device) then (
             shader_checks device;
             compute_buffers device context;
+            compute_images device;
             graphics_storage device context;
             offscreen_rendering device;
             depth_rendering device;

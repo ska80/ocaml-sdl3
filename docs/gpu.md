@@ -142,8 +142,38 @@ Draw with the vertex buffer in a later pass. To read results on the CPU, use the
 fence calls as for other buffers. Release the compute pipeline with `Gpu.Compute.release_pipeline`
 and the storage buffers with `Gpu.release_buffer` before you destroy the device.
 
-This API supports direct dispatch and storage buffers only. It does not support compute textures or
-indirect dispatch.
+The functions above use storage buffers. Use `Gpu.Compute.Images` if the shader also needs
+textures. Both paths use direct dispatch only.
+
+## Run compute on textures
+
+A storage image is a texture that a compute shader reads or writes. Use `Gpu.Compute.Images.create`
+to allocate a 2D image. Choose a usage with `supports_format`:
+
+- `Storage` supports reads and writes in separate compute passes.
+- `Sampled_output` supports writes in compute and sampling in a later graphics pass.
+
+SDL does not let a texture combine storage reads and sampling. To compute in stages, write a
+`Storage` image first. Read that image in the next dispatch and write a `Sampled_output` image.
+Keep the images distinct within each dispatch.
+
+Declare the image counts when you create the pipeline. Use `readonly image2D` or `writeonly image2D`
+for the corresponding slots in GLSL. The [transform
+shader](../test/gpu/shaders/image_transform.comp) uses one image of each kind. This function records
+that dispatch and returns the output's texture view:
+
+```ocaml
+let transform_image commands pipeline ~source ~output ~groups =
+  let open Sdl3.Gpu.Compute.Images in
+  dispatch commands pipeline ~read_images:[| source |]
+    ~write_images:[| write output |] ~reads:[||] ~writes:[||] ~groups;
+  as_texture output
+```
+
+Pass a `Sampled_output` image if the next draw needs to sample it. Use `Gpu.bind_samplers` in the
+later pass. No buffer copy or CPU readback is needed. Release both image views with one call to
+`Gpu.release_texture` on the texture view. This API uses one mip level and does not support in-place
+image reads and writes or compute samplers.
 
 ## Read storage while drawing
 
