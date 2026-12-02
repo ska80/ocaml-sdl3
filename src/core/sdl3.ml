@@ -661,6 +661,15 @@ module Gpu = struct
     size:int ->
     unit = "osdl_gpu_upload_to_buffer_byte" "osdl_gpu_upload_to_buffer"
 
+  external copy_buffer :
+    ?src_offset:int ->
+    ?dst_offset:int ->
+    copy_pass ->
+    src:'source buffer ->
+    dst:'destination buffer ->
+    size:int ->
+    unit = "osdl_gpu_copy_buffer_byte" "osdl_gpu_copy_buffer"
+
   external upload_to_texture :
     ?src_offset:int ->
     ?pitch:int ->
@@ -1243,6 +1252,45 @@ module Gpu = struct
       command_buffer ->
       targets:target list ->
       render_pass = "osdl_gpu_begin_color_targets_pass"
+  end
+
+  module Compute = struct
+    type storage
+
+    type pipeline
+
+    type write_binding = { buffer : storage buffer; cycle : bool }
+
+    external create_buffer : device -> size:int -> storage buffer
+      = "osdl_gpu_create_storage_buffer"
+
+    external create_pipeline :
+      device ->
+      format:shader_format ->
+      ?entrypoint:string ->
+      ?read_only_buffers:int ->
+      ?read_write_buffers:int ->
+      ?uniform_buffers:int ->
+      threads:int * int * int ->
+      string ->
+      pipeline
+      = "osdl_gpu_create_compute_pipeline_byte"
+        "osdl_gpu_create_compute_pipeline"
+
+    external release_pipeline : pipeline -> unit
+      = "osdl_gpu_release_compute_pipeline"
+
+    external push_uniform_data :
+      command_buffer -> slot:int -> byte_buffer -> unit
+      = "osdl_gpu_push_compute_uniform_data"
+
+    external dispatch :
+      command_buffer ->
+      pipeline ->
+      reads:storage buffer array ->
+      writes:write_binding array ->
+      groups:int * int * int ->
+      unit = "osdl_gpu_dispatch_compute"
   end
 end
 

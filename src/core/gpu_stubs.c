@@ -236,7 +236,7 @@ static bool osdl_gpu_cycle(value cycle) {
     return Is_block(cycle) && Bool_val(Some_val(cycle));
 }
 
-/* Vertex, index, and transfer buffers. */
+/* Vertex, index, storage, and transfer buffers. */
 
 enum {
     GPU_BUFFER_CAPACITY = 2,
@@ -271,6 +271,12 @@ CAMLprim value osdl_gpu_create_index_buffer(value device, value format, value si
     /* Sdl3.Gpu.index_format: Uint16 | Uint32. */
     Uint32 width = Int_val(format) == 0 ? 2 : 4;
     return osdl_gpu_create_buffer(device, size, SDL_GPU_BUFFERUSAGE_INDEX, width);
+}
+
+CAMLprim value osdl_gpu_create_storage_buffer(value device, value size) {
+    return osdl_gpu_create_buffer(
+        device, size,
+        SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 0);
 }
 
 CAMLprim value osdl_gpu_release_buffer(value buffer) {
@@ -815,6 +821,27 @@ static int osdl_gpu_shader_count(value count, int max, const char* error) {
     return (int)n;
 }
 
+typedef struct {
+    SDL_GPUShaderFormat format;
+    const char*         entrypoint;
+    const Uint8*        code;
+    size_t              size;
+} osdl_gpu_shader_code;
+
+static osdl_gpu_shader_code osdl_gpu_shader_source(SDL_GPUDevice* device, value format,
+                                                   value entrypoint, value code) {
+    SDL_GPUShaderFormat flags = osdl_gpu_format_bits[Int_val(format)];
+    const char*         name  = Is_long(entrypoint) ? "main" : osdl_cstring(Some_val(entrypoint));
+    size_t              size  = caml_string_length(code);
+    if (!(flags & SDL_GetGPUShaderFormats(device)))
+        caml_invalid_argument("The GPU device does not support this shader format");
+    if (!*name) caml_invalid_argument("The shader entry point must not be empty");
+    if (!size) caml_invalid_argument("The shader code must not be empty");
+    if (flags == SDL_GPU_SHADERFORMAT_SPIRV && (size < 5 * sizeof(Uint32) || size % sizeof(Uint32)))
+        caml_invalid_argument("SPIR-V code must include a header and whole 32-bit words");
+    return (osdl_gpu_shader_code){flags, name, (const Uint8*)String_val(code), size};
+}
+
 CAMLprim value osdl_gpu_create_shader(value device, value stage, value format, value entrypoint,
                                       value samplers, value uniforms, value code) {
     CAMLparam5(device, stage, format, entrypoint, samplers);
@@ -835,22 +862,14 @@ CAMLprim value osdl_gpu_create_shader(value device, value stage, value format, v
         [GPU_VERTEX]   = SDL_GPU_SHADERSTAGE_VERTEX,
         [GPU_FRAGMENT] = SDL_GPU_SHADERSTAGE_FRAGMENT,
     };
-    SDL_GPUDevice*      d     = osdl_live(device);
-    SDL_GPUShaderFormat flags = osdl_gpu_format_bits[Int_val(format)];
-    const char*         name  = Is_long(entrypoint) ? "main" : osdl_cstring(Some_val(entrypoint));
-    size_t              size  = caml_string_length(code);
-    if (!(flags & SDL_GetGPUShaderFormats(d)))
-        caml_invalid_argument("The GPU device does not support this shader format");
-    if (!*name) caml_invalid_argument("The shader entry point must not be empty");
-    if (!size) caml_invalid_argument("The shader code must not be empty");
-    if (flags == SDL_GPU_SHADERFORMAT_SPIRV && (size < 5 * sizeof(Uint32) || size % sizeof(Uint32)))
-        caml_invalid_argument("SPIR-V code must include a header and whole 32-bit words");
+    SDL_GPUDevice*       d      = osdl_live(device);
+    osdl_gpu_shader_code source = osdl_gpu_shader_source(d, format, entrypoint, code);
 
     SDL_GPUShaderCreateInfo info = {
-        .code_size           = size,
-        .code                = (const Uint8*)String_val(code),
-        .entrypoint          = name,
-        .format              = flags,
+        .code_size           = source.size,
+        .code                = source.code,
+        .entrypoint          = source.entrypoint,
+        .format              = source.format,
         .stage               = stages[Int_val(stage)],
         .num_samplers        = (Uint32)sampler_count,
         .num_uniform_buffers = (Uint32)uniform_count,
@@ -1361,6 +1380,80 @@ CAMLprim value osdl_gpu_release_graphics_pipeline(value pipeline) {
     return Val_unit;
 }
 
+/* Compute pipelines and their binding counts. */
+
+enum {
+    GPU_COMPUTE_READS = 2,
+    GPU_COMPUTE_WRITES,
+    GPU_COMPUTE_UNIFORM_MASK,
+    GPU_COMPUTE_UNIFORM_SHIFT = 2 * GPU_MAX_UNIFORMS,
+    GPU_MAX_COMPUTE_BUFFERS   = 8,
+    GPU_MAX_COMPUTE_THREADS   = 128,
+    GPU_MAX_COMPUTE_GROUPS    = 65535,
+};
+
+static Uint32 osdl_gpu_compute_dimension(value size, Uint32 limit, const char* message) {
+    Uint32 n = osdl_gpu_uint32(size, message);
+    if (!n || n > limit) caml_invalid_argument(message);
+    return n;
+}
+
+CAMLprim value osdl_gpu_create_compute_pipeline(value device, value format, value entrypoint,
+                                                value read_only, value read_write, value uniforms,
+                                                value threads, value code) {
+    CAMLparam5(device, format, entrypoint, read_only, read_write);
+    CAMLxparam3(uniforms, threads, code);
+    CAMLlocal2(cell, handle);
+
+    int reads         = osdl_gpu_shader_count(read_only, GPU_MAX_COMPUTE_BUFFERS,
+                                              "Read-only compute buffer count must be in [0, 8]");
+    int writes        = osdl_gpu_shader_count(read_write, GPU_MAX_COMPUTE_BUFFERS,
+                                              "Read-write compute buffer count must be in [0, 8]");
+    int uniform_count = osdl_gpu_shader_count(uniforms, GPU_MAX_UNIFORMS,
+                                              "Compute uniform buffer count must be in [0, 4]");
+
+    const char* limit =
+        "Compute workgroups need positive dimensions, at most 128 threads, and Z at most 64";
+    Uint32 x = osdl_gpu_compute_dimension(Field(threads, 0), GPU_MAX_COMPUTE_THREADS, limit);
+    Uint32 y = osdl_gpu_compute_dimension(Field(threads, 1), GPU_MAX_COMPUTE_THREADS, limit);
+    Uint32 z = osdl_gpu_compute_dimension(Field(threads, 2), 64, limit);
+    if (x * y * z > GPU_MAX_COMPUTE_THREADS) caml_invalid_argument(limit);
+
+    cell   = osdl_new_cell(device, &osdl_handle_ops);
+    handle = caml_alloc_5(0, cell, device, Val_int(reads), Val_int(writes),
+                          Val_int((1u << uniform_count) - 1));
+
+    SDL_GPUDevice*       d      = osdl_live(device);
+    osdl_gpu_shader_code source = osdl_gpu_shader_source(d, format, entrypoint, code);
+
+    SDL_GPUComputePipelineCreateInfo info = {
+        .code_size                     = source.size,
+        .code                          = source.code,
+        .entrypoint                    = source.entrypoint,
+        .format                        = source.format,
+        .num_readonly_storage_buffers  = (Uint32)reads,
+        .num_readwrite_storage_buffers = (Uint32)writes,
+        .num_uniform_buffers           = (Uint32)uniform_count,
+        .threadcount_x                 = x,
+        .threadcount_y                 = y,
+        .threadcount_z                 = z,
+    };
+    SDL_GPUComputePipeline* ptr = SDL_CreateGPUComputePipeline(d, &info);
+    CAMLreturn(osdl_publish(handle, ptr, "SDL_CreateGPUComputePipeline"));
+}
+
+CAMLprim value osdl_gpu_create_compute_pipeline_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_create_compute_pipeline(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5],
+                                            argv[6], argv[7]);
+}
+
+CAMLprim value osdl_gpu_release_compute_pipeline(value pipeline) {
+    SDL_GPUComputePipeline* ptr = osdl_take(pipeline);
+    if (ptr) SDL_ReleaseGPUComputePipeline(osdl_gpu_parent_device(pipeline), ptr);
+    return Val_unit;
+}
+
 /* Command buffers and fences. */
 
 enum {
@@ -1412,6 +1505,79 @@ CAMLprim value osdl_gpu_push_uniform_data(value buffer, value stage, value slot,
     unsigned bit = 1u << (index + Int_val(stage) * GPU_MAX_UNIFORMS);
     Store_field(buffer, GPU_COMMAND_UNIFORMS,
                 Val_int(Int_val(Field(buffer, GPU_COMMAND_UNIFORMS)) | bit));
+    return Val_unit;
+}
+
+CAMLprim value osdl_gpu_push_compute_uniform_data(value buffer, value slot, value data) {
+    SDL_GPUCommandBuffer* commands = osdl_gpu_commands_without_pass(buffer);
+    intnat                index    = Long_val(slot);
+    if (index < 0 || index >= GPU_MAX_UNIFORMS)
+        caml_invalid_argument("GPU compute uniform slot must be in [0, 3]");
+    intnat size = osdl_gpu_uniform_size(data);
+    SDL_PushGPUComputeUniformData(commands, (Uint32)index, Caml_ba_data_val(data), (Uint32)size);
+    unsigned bit = 1u << (index + GPU_COMPUTE_UNIFORM_SHIFT);
+    Store_field(buffer, GPU_COMMAND_UNIFORMS,
+                Val_int(Int_val(Field(buffer, GPU_COMMAND_UNIFORMS)) | bit));
+    return Val_unit;
+}
+
+CAMLprim value osdl_gpu_dispatch_compute(value buffer, value pipeline, value reads, value writes,
+                                         value groups) {
+    SDL_GPUCommandBuffer*   commands = osdl_gpu_commands_without_pass(buffer);
+    SDL_GPUComputePipeline* compute  = osdl_live(pipeline);
+    value                   device   = osdl_parent(buffer);
+    osdl_gpu_require_no_render_pass(device);
+    if (osdl_parent(pipeline) != device)
+        caml_invalid_argument("Use a compute pipeline from the command buffer's GPU device");
+
+    mlsize_t read_count = Wosize_val(reads), write_count = Wosize_val(writes);
+    if (read_count != (mlsize_t)Int_val(Field(pipeline, GPU_COMPUTE_READS)) ||
+        write_count != (mlsize_t)Int_val(Field(pipeline, GPU_COMPUTE_WRITES)))
+        caml_invalid_argument(
+            "Supply all read-only and read-write buffers declared by the compute pipeline");
+    unsigned required = (unsigned)Int_val(Field(pipeline, GPU_COMPUTE_UNIFORM_MASK));
+    unsigned provided =
+        (unsigned)Int_val(Field(buffer, GPU_COMMAND_UNIFORMS)) >> GPU_COMPUTE_UNIFORM_SHIFT;
+    if ((provided & required) != required)
+        caml_invalid_argument("Push data for each declared compute uniform slot before dispatch");
+
+    const char*    limit = "GPU dispatch group counts must be in [1, 65535]";
+    Uint32         x = osdl_gpu_compute_dimension(Field(groups, 0), GPU_MAX_COMPUTE_GROUPS, limit);
+    Uint32         y = osdl_gpu_compute_dimension(Field(groups, 1), GPU_MAX_COMPUTE_GROUPS, limit);
+    Uint32         z = osdl_gpu_compute_dimension(Field(groups, 2), GPU_MAX_COMPUTE_GROUPS, limit);
+    SDL_GPUBuffer* input[GPU_MAX_COMPUTE_BUFFERS];
+    SDL_GPUStorageBufferReadWriteBinding output[GPU_MAX_COMPUTE_BUFFERS];
+    for (mlsize_t i = 0; i < read_count; ++i) {
+        value resource = Field(reads, i);
+        input[i]       = osdl_live(resource);
+        if (osdl_parent(resource) != device)
+            caml_invalid_argument("Use storage buffers from the command buffer's GPU device");
+    }
+    for (mlsize_t i = 0; i < write_count; ++i) {
+        /* Gpu.Compute.write_binding: buffer, cycle. */
+        value          binding = Field(writes, i), resource = Field(binding, 0);
+        SDL_GPUBuffer* dst = osdl_live(resource);
+        if (osdl_parent(resource) != device)
+            caml_invalid_argument("Use storage buffers from the command buffer's GPU device");
+        for (mlsize_t j = 0; j < read_count; ++j)
+            if (dst == input[j])
+                caml_invalid_argument(
+                    "Do not bind one compute buffer for both read-only and read-write access");
+        for (mlsize_t j = 0; j < i; ++j)
+            if (dst == output[j].buffer)
+                caml_invalid_argument("Use distinct writable compute buffers");
+        output[i] = (SDL_GPUStorageBufferReadWriteBinding){.buffer = dst,
+                                                           .cycle  = Bool_val(Field(binding, 1))};
+    }
+
+    /* End the pass after each dispatch so a later dispatch can read its writes. */
+    SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(
+        commands, NULL, 0, write_count ? output : NULL, (Uint32)write_count);
+    if (!pass) osdl_fail("SDL_BeginGPUComputePass");
+    SDL_BindGPUComputePipeline(pass, compute);
+    if (read_count) SDL_BindGPUComputeStorageBuffers(pass, 0, input, (Uint32)read_count);
+    SDL_DispatchGPUCompute(pass, x, y, z);
+    SDL_EndGPUComputePass(pass);
     return Val_unit;
 }
 
@@ -1640,6 +1806,33 @@ CAMLprim value osdl_gpu_upload_to_buffer(value src_offset, value dst_offset, val
 CAMLprim value osdl_gpu_upload_to_buffer_byte(value* argv, int argc) {
     (void)argc;
     return osdl_gpu_upload_to_buffer(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6]);
+}
+
+CAMLprim value osdl_gpu_copy_buffer(value src_offset, value dst_offset, value pass, value src,
+                                    value dst, value size) {
+    SDL_GPUCopyPass* p           = osdl_live(pass);
+    SDL_GPUBuffer*   source      = osdl_live(src);
+    SDL_GPUBuffer*   destination = osdl_live(dst);
+    value            device      = osdl_gpu_pass_device(pass);
+    if (osdl_parent(src) != device || osdl_parent(dst) != device)
+        caml_invalid_argument("Use buffers from the copy pass's GPU device");
+    if (source == destination) caml_invalid_argument("Copy between distinct GPU buffers");
+    Uint32 start = osdl_gpu_offset(src_offset), offset = osdl_gpu_offset(dst_offset);
+    Uint32 length = osdl_gpu_aligned_size(size);
+    if (start % 4 || offset % 4)
+        caml_invalid_argument("GPU buffer copy offsets must be multiples of four bytes");
+    if (!osdl_gpu_range_fits(start, length, osdl_gpu_capacity(src)) ||
+        !osdl_gpu_range_fits(offset, length, osdl_gpu_capacity(dst)))
+        caml_invalid_argument("The copy must fit both GPU buffers");
+    SDL_GPUBufferLocation from = {.buffer = source, .offset = start};
+    SDL_GPUBufferLocation to   = {.buffer = destination, .offset = offset};
+    SDL_CopyGPUBufferToBuffer(p, &from, &to, length, false);
+    return Val_unit;
+}
+
+CAMLprim value osdl_gpu_copy_buffer_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_copy_buffer(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]);
 }
 
 static void osdl_gpu_upload_repacked(SDL_GPUDevice* device, SDL_GPUCopyPass* pass,

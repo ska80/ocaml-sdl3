@@ -27,8 +27,8 @@ A uniform block holds values that stay constant for a draw. A sampler tells the 
 pixels from an image.
 
 Use `Gpu.create_shader` to load vertex and fragment code. Declare how many uniform blocks and
-texture-sampler pairs each shader uses. Both counts default to zero. The bindings do not support
-storage buffers or storage textures.
+texture-sampler pairs each shader uses. Both counts default to zero. Graphics shaders cannot use
+storage resources in this binding. [Compute shaders](#run-a-compute-shader) can use storage buffers.
 
 A graphics pipeline pairs the shaders with the drawing state. Use `Gpu.create_graphics_pipeline` to
 select a target format without a window claim. `Gpu.create_swapchain_pipeline` selects the claim's
@@ -106,6 +106,44 @@ let draw_instances pass ~positions ~offsets ~count =
 The list order sets the buffer slots, starting at zero. Use `Gpu.bind_vertex_buffer ~slot` to
 replace one slot. Both binding calls take byte offsets. Use a unique attribute location across all
 slots. For indexed draws, each index must fit in every per-vertex buffer.
+
+## Run a compute shader
+
+A compute shader runs on the GPU without drawing pixels. It runs in workgroups, each with the local
+thread dimensions declared by the shader. Use `Gpu.Compute.create_buffer` for GPU storage that a
+shader can read or write. Pack its data in SDL's `std140` layout.
+
+Load compiled code with `Gpu.Compute.create_pipeline`. Supply the shader's local thread size and the
+number of read-only buffers, read-write buffers, and uniform blocks it declares. For SPIR-V, use
+sets 0, 1, and 2 for these three groups. The [storage test shader](../test/gpu/shaders/storage.comp)
+shows the layout of one buffer in each group.
+
+`Gpu.Compute.dispatch` records one pass. It takes all the declared buffer bindings in slot order.
+End any open pass before dispatching. To run dependent work, record another dispatch after the
+first. The second can read the first one's output without a wait on the CPU.
+
+This function records a dispatch, then copies the whole result into a vertex buffer. Pass
+initialized input and a uniform block that matches the shader. The shader must keep its accesses
+within the storage buffers.
+
+```ocaml
+let compute_vertices commands pipeline ~src ~output ~vertices ~uniforms ~groups ~size =
+  let open Sdl3.Gpu in
+  Compute.push_uniform_data commands ~slot:0 uniforms;
+  Compute.dispatch commands pipeline ~reads:[| src |]
+    ~writes:[| Compute.{ buffer = output; cycle = false } |] ~groups;
+  let pass = begin_copy_pass commands in
+  Fun.protect
+    ~finally:(fun () -> end_copy_pass pass)
+    (fun () -> copy_buffer pass ~src:output ~dst:vertices ~size)
+```
+
+Draw with the vertex buffer in a later pass. To read results on the CPU, use the same download and
+fence calls as for other buffers. Release the compute pipeline with `Gpu.Compute.release_pipeline`
+and the storage buffers with `Gpu.release_buffer` before you destroy the device.
+
+This API supports direct dispatch and storage buffers only. It does not support compute textures,
+indirect dispatch, or binding storage buffers in graphics shaders.
 
 ## Set uniforms and bind textures
 

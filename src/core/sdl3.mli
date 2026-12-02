@@ -971,6 +971,19 @@ module Gpu : sig
       a buffer with a cycling upload, upload again before drawing. Without
       cycling, the copy updates the existing storage in GPU command order. *)
 
+  val copy_buffer :
+    ?src_offset:int ->
+    ?dst_offset:int ->
+    copy_pass ->
+    src:'source buffer ->
+    dst:'destination buffer ->
+    size:int ->
+    unit
+  (** Copy between distinct GPU buffers on the copy pass's device. Offsets
+      default to zero. Offsets and size must be multiples of four bytes. The
+      size must be positive and the ranges must fit both buffers. The copy
+      leaves other bytes unchanged. Later commands can use the result. *)
+
   val upload_to_texture :
     ?src_offset:int ->
     ?pitch:int ->
@@ -1726,6 +1739,70 @@ module Gpu : sig
         must have the same size. End the pass before releasing its targets or
         sampling any of its color textures. The bound pipeline must match the
         number, order, and formats of the targets. *)
+  end
+
+  module Compute : sig
+    (** Run a compute shader on GPU storage buffers. A dispatch starts and ends
+        its own compute pass so later commands can use the result. *)
+
+    type storage
+
+    type pipeline
+
+    type write_binding = { buffer : storage buffer; cycle : bool }
+    (** If [cycle] is true, SDL can select new storage for the buffer. Do not
+        rely on its old contents. Write any bytes that later commands read. *)
+
+    val create_buffer : device -> size:int -> storage buffer
+    (** Allocate a buffer for compute reads and writes. Use the same byte-size
+        rules as {!Gpu.create_vertex_buffer}. Use ordinary GPU copy passes to
+        upload or download its bytes. Release it with {!Gpu.release_buffer}. *)
+
+    val create_pipeline :
+      device ->
+      format:shader_format ->
+      ?entrypoint:string ->
+      ?read_only_buffers:int ->
+      ?read_write_buffers:int ->
+      ?uniform_buffers:int ->
+      threads:int * int * int ->
+      string ->
+      pipeline
+    (** Create a compute pipeline from compiled code. The entry point defaults
+        to ["main"]. Declare the exact buffer counts used in the shader. Each
+        storage buffer count is in [0, 8] and the uniform count is in [0, 4].
+        All counts default to zero. Do not use textures in this shader.
+
+        [threads] gives the shader's local workgroup size. Pass positive
+        dimensions with at most 128 threads in total and at most 64 on the Z
+        axis. The binding does not inspect the code. For SPIR-V, bind read-only
+        buffers in set 0, read-write buffers in set 1, and uniforms in set 2.
+        Use consecutive slots from zero in each set. For other shader formats,
+        follow SDL's compute resource layout. *)
+
+    val release_pipeline : pipeline -> unit
+    (** Release the pipeline. Recorded dispatches stay valid. Releasing a closed
+        pipeline does nothing. *)
+
+    val push_uniform_data : command_buffer -> slot:int -> byte_buffer -> unit
+    (** Copy a [std140] block into a compute uniform slot in [0, 3]. Call this
+        outside a pass. The block must hold 4 to 4096 bytes in a multiple of
+        four. It stays active until another call replaces it in this command
+        buffer. Graphics uniform slots are separate. *)
+
+    val dispatch :
+      command_buffer ->
+      pipeline ->
+      reads:storage buffer array ->
+      writes:write_binding array ->
+      groups:int * int * int ->
+      unit
+    (** Record one dispatch outside any pass. Pass all declared storage buffers
+        in slot order and push data for each declared uniform slot first. The
+        pipeline and buffers must belong to the command buffer's device. A
+        writable buffer cannot also appear in [reads] or another write slot.
+        Each group count is in [1, 65535]. The shader must keep its accesses
+        inside the buffers and synchronize accesses within the dispatch. *)
   end
 end
 

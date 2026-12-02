@@ -431,6 +431,136 @@ let wrong_device device context claim =
 let shader_code file =
   In_channel.with_open_bin (Filename.concat "shaders" file) In_channel.input_all
 
+let compute_buffers device context =
+  let open Gpu in
+  let code = shader_code "storage.comp.spv" in
+  let make ?(read_only_buffers = 1) ?(read_write_buffers = 1)
+      ?(uniform_buffers = 1) ?(threads = (4, 1, 1)) () =
+    Compute.create_pipeline device ~format:Spirv ~read_only_buffers
+      ~read_write_buffers ~uniform_buffers ~threads code
+  in
+  invalid (fun () -> Compute.create_buffer device ~size:2);
+  invalid (fun () -> make ~read_only_buffers:9 ());
+  invalid (fun () -> make ~read_write_buffers:(-1) ());
+  invalid (fun () -> make ~uniform_buffers:5 ());
+  invalid (fun () -> make ~threads:(0, 1, 1) ());
+  invalid (fun () -> make ~threads:(128, 2, 1) ());
+  invalid (fun () -> make ~threads:(1, 1, 65) ());
+  let@ pipeline = using Compute.release_pipeline (make ()) in
+  let vectors = 6 in
+  let words = 4 * vectors in
+  let size = 4 * words in
+  let bytes n f =
+    let b = Bytes.create (4 * n) in
+    for i = 0 to n - 1 do
+      Bytes.set_int32_ne b (4 * i) (Int32.of_int (f i))
+    done;
+    b
+  in
+  let initial i = (i * 7) + 1 in
+  let first i = (3 * initial i) + 5 in
+  let second i = (3 * first i) + 2 in
+  let with_storage f =
+    using release_buffer (Compute.create_buffer device ~size) f
+  in
+  let@ input = with_storage in
+  let@ middle = with_storage in
+  let@ output = with_storage in
+  let vertex_size = size + 16 in
+  let@ vertex =
+    using release_buffer (create_vertex_buffer device ~size:vertex_size)
+  in
+  let@ upload =
+    using release_upload_buffer (create_upload_buffer device ~size)
+  in
+  let@ vertex_upload =
+    using release_upload_buffer (create_upload_buffer device ~size:vertex_size)
+  in
+  let@ target =
+    using release_texture
+      (create_texture device ~format:Rgba8_unorm ~usage:Color_target ~w:1 ~h:1)
+  in
+  let untouched = Bytes.make vertex_size '\165' in
+  write_upload_buffer upload (packed_bytes (bytes words initial));
+  write_upload_buffer vertex_upload (packed_bytes untouched);
+  let parameters add =
+    packed_bytes
+      (bytes 4 (function
+        | 0 -> add
+        | 1 -> vectors
+        | _ -> 0))
+  in
+  let reads = [| input |] in
+  let writes = [| Compute.{ buffer = middle; cycle = true } |] in
+  let groups = (2, 1, 1) in
+  let dispatch commands =
+    Compute.dispatch commands pipeline ~reads ~writes ~groups
+  in
+  let@ other =
+    using destroy_device
+      (create_device ~driver:(driver device) context (shader_formats device))
+  in
+  let@ foreign = using release_buffer (Compute.create_buffer other ~size) in
+  submit_gpu device (fun commands ->
+      invalid (fun () -> destroy_device device);
+      with_copy_pass commands (fun pass ->
+          invalid (fun () -> dispatch commands);
+          invalid (fun () ->
+              Compute.push_uniform_data commands ~slot:0 (parameters 5));
+          upload_to_buffer pass ~src:upload ~dst:input ~size;
+          upload_to_buffer pass ~src:vertex_upload ~dst:vertex ~size:vertex_size);
+      push_uniform_data commands ~stage:Vertex ~slot:0 (parameters 5);
+      invalid (fun () -> dispatch commands);
+      invalid (fun () ->
+          Compute.push_uniform_data commands ~slot:4 (parameters 5));
+      Compute.push_uniform_data commands ~slot:0 (parameters 5);
+      using cancel_command_buffer (acquire_command_buffer device) (fun spare ->
+          with_color_pass spare ~target ~load:Dont_care (fun _ ->
+              invalid (fun () -> dispatch commands)));
+      invalid (fun () ->
+          Compute.dispatch commands pipeline ~reads:[||] ~writes ~groups);
+      invalid (fun () ->
+          Compute.dispatch commands pipeline ~reads ~writes:[||] ~groups);
+      invalid (fun () ->
+          Compute.dispatch commands pipeline ~reads ~writes ~groups:(0, 1, 1));
+      invalid (fun () ->
+          Compute.dispatch commands pipeline ~reads ~writes ~groups:(1, 65536, 1));
+      invalid (fun () ->
+          Compute.dispatch commands pipeline ~reads:[| foreign |] ~writes
+            ~groups);
+      invalid (fun () ->
+          Compute.dispatch commands pipeline ~reads:[| middle |] ~writes ~groups);
+      dispatch commands;
+      Compute.push_uniform_data commands ~slot:0 (parameters 2);
+      Compute.dispatch commands pipeline ~reads:[| middle |]
+        ~writes:[| Compute.{ buffer = output; cycle = false } |]
+        ~groups;
+      with_copy_pass commands (fun pass ->
+          invalid (fun () -> copy_buffer pass ~src:output ~dst:output ~size);
+          invalid (fun () ->
+              copy_buffer ~src_offset:2 pass ~src:output ~dst:vertex ~size:4);
+          invalid (fun () ->
+              copy_buffer ~src_offset:16 pass ~src:output ~dst:vertex ~size);
+          invalid (fun () ->
+              copy_buffer ~dst_offset:vertex_size pass ~src:output ~dst:vertex
+                ~size:4);
+          invalid (fun () -> copy_buffer pass ~src:foreign ~dst:vertex ~size:4);
+          copy_buffer ~src_offset:16 ~dst_offset:16 pass ~src:output ~dst:vertex
+            ~size:(size - 16));
+      Compute.release_pipeline pipeline;
+      invalid (fun () -> dispatch commands));
+  check
+    (gpu_buffer_matches device middle (Bytes.to_string (bytes words first)))
+    "First compute dispatch writes the complete storage buffer";
+  let result = bytes words second in
+  check
+    (gpu_buffer_matches device output (Bytes.to_string result))
+    "A later dispatch reads earlier writes and uses the new uniform";
+  Bytes.blit result 16 untouched 16 (size - 16);
+  check
+    (gpu_buffer_matches device vertex (Bytes.to_string untouched))
+    "A GPU copy to a vertex buffer preserves the surrounding bytes"
+
 let triangle_vertex device =
   Gpu.create_shader device ~stage:Vertex ~format:Spirv
     (shader_code "triangle.vert.spv")
@@ -3215,6 +3345,7 @@ let () =
           color_target_clears device;
           if List.mem Gpu.Spirv (Gpu.shader_formats device) then (
             shader_checks device;
+            compute_buffers device context;
             offscreen_rendering device;
             depth_rendering device;
             stencil_rendering device;

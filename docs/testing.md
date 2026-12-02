@@ -184,6 +184,10 @@ bindings and compare pixels before and after a uniform change. They also check q
 state change, state destruction, and resource release. The tests use both a window and a windowless
 texture target.
 
+The compute tests chain two dispatches in one command buffer. They change a uniform between the
+dispatches and compare the result bytes. They also copy part of the result to a vertex buffer and
+check that the bytes outside the copy stay unchanged.
+
 The transfer tests use the public `Gpu` API in native code and bytecode. They do not need shaders.
 Upload tests cover packed and padded rectangles, partial mip updates, and cancellation. They compare
 pixels outside each update, and test the bounds of the written bytes. Readback tests cover partial
@@ -194,7 +198,7 @@ The repository includes compiled shaders, so the tests do not need a shader comp
 the [test shaders](../test/gpu/shaders), rebuild the compiled files from the repository root:
 
 ```sh
-for shader in test/gpu/shaders/*.vert test/gpu/shaders/*.frag; do
+for shader in test/gpu/shaders/*.vert test/gpu/shaders/*.frag test/gpu/shaders/*.comp; do
   glslangValidator -V --target-env vulkan1.0 -g0 "$shader" -o "$shader.spv"
 done
 ```
