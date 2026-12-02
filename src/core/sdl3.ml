@@ -872,6 +872,11 @@ module Gpu = struct
 
     type target
 
+    type window_pass =
+      | No_image
+      | Pass of render_pass
+      | Recreate_target of { w : int; h : int; format : texture_format }
+
     external supports_color_format :
       device -> format:texture_format -> samples:samples -> bool
       = "osdl_gpu_supports_multisample_color_format"
@@ -932,6 +937,14 @@ module Gpu = struct
       resolve:texture ->
       clear:Color.t ->
       render_pass = "osdl_gpu_begin_multisample_render_pass"
+
+    external begin_swapchain_render_pass :
+      ?clear_depth:float ->
+      command_buffer ->
+      swapchain ->
+      target:target ->
+      clear:Color.t ->
+      window_pass = "osdl_gpu_begin_multisample_swapchain_render_pass"
   end
 end
 

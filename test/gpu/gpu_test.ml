@@ -1326,6 +1326,127 @@ let multisampling device context =
       | Some (samples, depth_format) ->
           multisample_depth device ~format ~samples ~depth_format)
 
+let multisample_window device context claim =
+  let open Gpu in
+  let format = swapchain_format claim in
+  let counts = Multisample.[ Four; Two; Eight ] in
+  match
+    List.find_opt
+      (fun samples -> Multisample.supports_color_format device ~format ~samples)
+      counts
+  with
+  | None ->
+      Printf.eprintf "Skipping window multisampling: No supported count\n%!"
+  | Some samples ->
+      let clear = Color.rgb 0 0 0 in
+      let commands f =
+        using cancel_command_buffer (acquire_command_buffer device) f
+      in
+      let target ?depth_format d ~format ~w ~h =
+        using Multisample.release_target
+          (Multisample.create_target ?depth_format d ~format ~samples ~w ~h)
+      in
+      let begin_pass ?clear_depth buffer target =
+        Multisample.begin_swapchain_render_pass ?clear_depth buffer claim
+          ~target ~clear
+      in
+      let recreate target =
+        commands (fun buffer ->
+            match begin_pass buffer target with
+            | Recreate_target { w; h; format = actual } ->
+                check
+                  (w > 1 && h > 1 && format = actual)
+                  "Window resize reports the image size and color format";
+                invalid (fun () -> submit_command_buffer buffer);
+                (w, h)
+            | No_image ->
+                failwith "No window image for the multisample resize test"
+            | Pass pass ->
+                end_render_pass pass;
+                submit_command_buffer buffer;
+                failwith "A mismatched multisample target was accepted")
+      in
+      let w, h = target device ~format ~w:1 ~h:1 recreate in
+      let different =
+        if format = Rgba8_unorm then Bgra8_unorm else Rgba8_unorm
+      in
+      if Multisample.supports_color_format device ~format:different ~samples
+      then
+        target device ~format:different ~w ~h (fun mismatched ->
+            check
+              (recreate mismatched = (w, h))
+              "Format mismatch reports the same size");
+      using destroy_device
+        (create_device ~driver:(driver device) context (shader_formats device))
+        (fun other ->
+          if Multisample.supports_color_format other ~format ~samples then
+            target other ~format ~w ~h (fun foreign ->
+                commands (fun buffer ->
+                    invalid (fun () -> begin_pass buffer foreign);
+                    using release_fence
+                      (submit_and_acquire_fence buffer)
+                      wait_fence)));
+      let with_pipeline target f =
+        if List.mem Spirv (shader_formats device) then
+          let@ vertex = using release_shader (depth_vertex device) in
+          let@ fragment = using release_shader (depth_fragment device) in
+          let@ pipeline =
+            using release_graphics_pipeline
+              (Multisample.create_graphics_pipeline target ~vertex ~fragment
+                 ~primitive:Triangle_list)
+          in
+          f (Some pipeline)
+        else f None
+      in
+      let draw_frames ?depth_format () =
+        let@ target = target ?depth_format device ~format ~w ~h in
+        let@ pipeline = with_pipeline target in
+        let uniforms = uniform_coordinates 0.25 1. 0. 0. in
+        for _ = 1 to 3 do
+          commands (fun buffer ->
+              invalid (fun () -> begin_pass ~clear_depth:nan buffer target);
+              match begin_pass buffer target with
+              | No_image -> failwith "No window image for multisample drawing"
+              | Recreate_target _ ->
+                  failwith "The replacement multisample target should fit"
+              | Pass pass ->
+                  Fun.protect
+                    ~finally:(fun () ->
+                      end_render_pass pass;
+                      submit_command_buffer buffer)
+                    (fun () ->
+                      Gc.full_major ();
+                      check
+                        (render_pass_size pass = (w, h))
+                        "Window resolve size";
+                      invalid (fun () -> Multisample.release_target target);
+                      invalid (fun () -> submit_command_buffer buffer);
+                      Option.iter
+                        (fun pipeline ->
+                          draw_depth buffer pass pipeline uniforms)
+                        pipeline;
+                      end_render_pass pass;
+                      invalid (fun () -> begin_pass buffer target);
+                      invalid (fun () -> cancel_command_buffer buffer);
+                      invalid (fun () -> release_window claim)))
+        done;
+        wait_idle device
+      in
+      draw_frames ();
+      (match
+         List.find_opt
+           (fun format ->
+             Multisample.supports_depth_format device ~format ~samples)
+           Depth.[ D16_unorm; D24_unorm; D32_float ]
+       with
+      | Some depth_format -> draw_frames ~depth_format ()
+      | None ->
+          Printf.eprintf
+            "Skipping window multisample depth: No matching format\n%!");
+      check
+        (clear_and_present claim clear)
+        "Claim reusable after multisample submission"
+
 let upload_resource_textures device commands a b index =
   let open Gpu in
   let pixels reds =
@@ -2462,6 +2583,7 @@ let window device context =
           wrong_device device context claim;
           render_pass device claim;
           depth_window device claim;
+          multisample_window device context claim;
           if List.mem Gpu.Spirv (Gpu.shader_formats device) then (
             triangle device context claim;
             mesh device claim;

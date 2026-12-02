@@ -261,9 +261,9 @@ a single-sample pass. `Gpu.Multisample.create_target` creates the color storage 
 `~depth_format`, a matching depth buffer. Use `Gpu.Multisample.create_graphics_pipeline` with that
 target. The pipeline uses the target's formats and sample count.
 
-Create a separate `Gpu.texture` with the same size and color format. Use `Sampled_color_target` if a
-later shader reads it. This function clears the multisample target and draws into it. Ending the
-pass resolves the result into level zero of `resolve`:
+For an offscreen pass, create a separate `Gpu.texture` with the same size and color format. Use
+`Sampled_color_target` if a later shader reads it. This function clears the multisample target and
+draws into it. Ending the pass resolves the result into level zero of `resolve`:
 
 ```ocaml
 let draw_multisampled commands ~target ~resolve ~pipeline draw =
@@ -283,10 +283,45 @@ If the target has depth, the pass clears it to `1.` unless you pass `~clear_dept
 only the resolved color. It does not keep multisample color or depth for the next pass. After the
 pass ends, sample the resolve texture in a later pass or copy its pixels back to OCaml.
 
-To display the result, draw with the resolved texture in a window pass. This API does not resolve
-directly into the window image. Keep both targets open until the multisample pass ends. Release the
-multisample target with `Gpu.Multisample.release_target` and the resolve texture with
-`Gpu.release_texture`. Existing GPU passes and the 2D renderer still use their current settings.
+Keep both targets open until the offscreen pass ends. Release the multisample target with
+`Gpu.Multisample.release_target` and the resolve texture with `Gpu.release_texture`.
+
+### Resolve directly into a window
+
+Use `Gpu.Multisample.begin_swapchain_render_pass` to display the result without a second draw pass.
+Create a target with the color format from `Gpu.swapchain_format` and the size from
+`Window.size_in_pixels`. Reuse the target across frames while the size and format match.
+
+This function records and submits one frame. It returns the required size and format if the target
+needs to change:
+
+```ocaml
+let draw_multisampled_window device claim ~target ~pipeline draw =
+  let open Sdl3.Gpu in
+  let commands = acquire_command_buffer device in
+  Fun.protect ~finally:(fun () -> cancel_command_buffer commands) (fun () ->
+      match Multisample.begin_swapchain_render_pass commands claim ~target
+              ~clear:(Sdl3.Color.rgb 0 0 0) with
+      | No_image -> None
+      | Recreate_target { w; h; format } -> Some (w, h, format)
+      | Pass pass ->
+          Fun.protect
+            ~finally:(fun () ->
+              end_render_pass pass;
+              submit_command_buffer commands)
+            (fun () ->
+              bind_graphics_pipeline pass pipeline;
+              draw commands pass);
+          None)
+```
+
+On `Recreate_target`, the binding clears the window image to the requested color and submits it.  Do
+not submit the buffer again. Use the reported size and format for the next target. If the format
+changes, check the sample count again and rebuild the pipeline. If only the size changes, reuse the
+pipeline.
+
+The window image cannot be sampled or read back. If you need either operation, resolve to an
+offscreen texture instead. Existing single-sample passes and the 2D renderer do not change.
 
 ## Use smaller texture levels
 

@@ -1150,7 +1150,7 @@ module Gpu : sig
       pipeline's shader. [first_slot] defaults to zero. The range must fit the
       sampler count for that stage. The resources must belong to the pass's
       device. The textures must support sampling and cannot be the active color
-      target or its resolve texture. An empty array leaves all slots unchanged. *)
+      target or its resolve texture. An empty array does nothing. *)
 
   val bind_vertex_buffer :
     ?slot:int -> ?offset:int -> render_pass -> vertex buffer -> unit
@@ -1317,14 +1317,20 @@ module Gpu : sig
   end
 
   module Multisample : sig
-    (** Draw with several coverage samples per pixel for smoother edges. Each
-        pass combines the samples into an ordinary color texture at the end. *)
+    (** Draw with several coverage samples per pixel for smoother edges. At the
+        end of the pass, combine them into a texture or a window image. *)
 
     type samples = Two | Four | Eight
 
     type target
     (** A color target with an optional depth target of the same size and sample
         count. It is separate from [texture] and [Depth.target]. *)
+
+    type window_pass =
+      | No_image
+      | Pass of render_pass
+      | Recreate_target of { w : int; h : int; format : texture_format }
+          (** Required target size in pixels and color format. *)
 
     val supports_color_format :
       device -> format:texture_format -> samples:samples -> bool
@@ -1344,8 +1350,8 @@ module Gpu : sig
       w:int ->
       h:int ->
       target
-    (** Create an offscreen target with one mip level. Width and height must be
-        in [1, 16384]. If a format or sample count is unsupported, raise [Error]
+    (** Create a target with one mip level. Width and height must be in
+        [1, 16384]. If a format or sample count is unsupported, raise [Error]
         instead of silently lowering the sample count. *)
 
     val target_size : target -> int * int
@@ -1390,6 +1396,25 @@ module Gpu : sig
         color-target usage and must match the target's size and color format.
         End the pass before releasing either target or sampling the resolve
         texture. *)
+
+    val begin_swapchain_render_pass :
+      ?clear_depth:float ->
+      command_buffer ->
+      swapchain ->
+      target:target ->
+      clear:Color.t ->
+      window_pass
+    (** Wait for a window image and use it as the resolve destination. The
+        target must belong to the claim's device. The depth clear follows the
+        rules of [begin_render_pass]. On [Pass pass], end the pass and submit
+        the buffer. On [No_image], the buffer stays open and you can cancel it.
+
+        If the image size or format differs from the target, clear the window
+        image, submit the buffer, and return [Recreate_target]. Use the reported
+        size and format to replace the target before the next frame. Rebuild the
+        pipeline if its color format changes. An SDL failure during image
+        acquisition or pass setup consumes the buffer, as in
+        {!Gpu.begin_swapchain_render_pass}. *)
   end
 end
 
