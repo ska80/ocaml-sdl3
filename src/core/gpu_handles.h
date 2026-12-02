@@ -127,19 +127,26 @@ enum {
     GPU_PASS_WIDTH,
     GPU_PASS_HEIGHT,
     GPU_PASS_FIELDS,
+    GPU_PASS_DEPTH_TARGET = GPU_PASS_FIELDS,
 };
 
-static inline value osdl_gpu_new_render_pass(value commands) {
+static inline value osdl_gpu_new_render_pass(value commands, bool with_depth) {
     CAMLparam1(commands);
     CAMLlocal2(cell, pass);
 
+    /* Color-only passes keep the same size. */
+    mlsize_t fields = GPU_PASS_FIELDS + with_depth;
     cell           = osdl_new_cell(commands, &osdl_handle_ops);
-    pass           = caml_alloc_small(GPU_PASS_FIELDS, 0);
+    pass            = caml_alloc_small(fields, 0);
     Field(pass, 0) = cell;
     Field(pass, 1) = commands;
-    for (mlsize_t i = 2; i < GPU_PASS_FIELDS; ++i)
+    for (mlsize_t i = 2; i < fields; ++i)
         Field(pass, i) = Val_unit;
     CAMLreturn(pass);
+}
+
+static inline value osdl_gpu_pass_depth_target(value pass) {
+    return Wosize_val(pass) > GPU_PASS_FIELDS ? Field(pass, GPU_PASS_DEPTH_TARGET) : Val_unit;
 }
 
 #endif

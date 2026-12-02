@@ -153,6 +153,11 @@ reject attempts to sample the current target or to use a pipeline with a differe
 check separate vertex and instance buffers and per-axis sampler addressing. They sample between
 generated mip levels to check filtering during zoom-out.
 
+The depth tests draw overlapping triangles in both orders and check that the nearer one wins.  They
+also check loading stored depth, disabling writes, and drawing an overlay with the test off.  The
+tests reject targets with the wrong size or device. They also reject release during a pass.  A
+window test replaces a target that does not match the acquired image size.
+
 Mipmap tests also read back generated levels without shaders. They check that generation keeps level
 zero unchanged, filters sRGB colors, and replaces the smaller levels after a partial upload.  They
 reject unsupported texture shapes and generation during a pass.

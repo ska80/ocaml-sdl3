@@ -11,6 +11,7 @@
   shaders/triangle.frag.spv
   shaders/mesh.vert.spv
   shaders/mesh.frag.spv
+  shaders/depth.vert.spv
   shaders/instanced.vert.spv
   shaders/renderer_effect.frag.spv
   shaders/renderer_fill.frag.spv

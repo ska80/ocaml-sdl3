@@ -1135,9 +1135,10 @@ module Gpu : sig
       the extra clip. Neither setting affects the pass's clear operation. *)
 
   val bind_graphics_pipeline : render_pass -> graphics_pipeline -> unit
-  (** Bind a live pipeline that matches the pass's device and pixel format. Bind
-      the vertex buffer and sampler slots that the pipeline needs after each
-      call. Uniform data stays in the command buffer. *)
+  (** Bind a live pipeline that matches the pass's device, color format, and
+      depth target, if present. Bind the vertex buffer and sampler slots that
+      the pipeline needs after each call. Uniform data stays in the command
+      buffer. *)
 
   val bind_samplers :
     ?first_slot:int ->
@@ -1197,6 +1198,123 @@ module Gpu : sig
       presentation. End any render pass on the device first. Return [false] if
       no image can be acquired, for example if the window is minimized. No
       commands or image handles escape this call. *)
+
+  module Depth : sig
+    (** Optional depth testing for a pass with one color target. A depth target
+        stores a depth value for each pixel. *)
+
+    type target
+
+    type format = D16_unorm | D24_unorm | D32_float
+
+    type test =
+      | Disabled  (** Skip the comparison with stored depth and do not write. *)
+      | Never
+      | Less
+      | Equal
+      | Less_equal
+      | Greater
+      | Not_equal
+      | Greater_equal
+      | Always
+
+    type load =
+      | Load  (** Keep the depth values stored by an earlier pass. *)
+      | Clear of float  (** Set all depths to a finite value from 0 to 1. *)
+      | Dont_care  (** Leave the initial depth values undefined. *)
+
+    type window_pass =
+      | No_image
+      | Pass of render_pass
+      | Resize_depth of int * int  (** Required depth target size in pixels. *)
+
+    val supports_format : device -> format -> bool
+    (** Test support for this depth format on the device. SDL guarantees
+        [D16_unorm]. Check support before using [D24_unorm] or [D32_float]. *)
+
+    val create_target : device -> format:format -> w:int -> h:int -> target
+    (** Allocate a 2D depth target with one level and one sample per pixel.
+        Width and height must be in [1, 16384]. Initialize it in a pass before
+        you load it. The target cannot be sampled as a texture. *)
+
+    val target_format : target -> format
+
+    val target_size : target -> int * int
+
+    val release_target : target -> unit
+    (** Release the target before destroying its device. End any pass that uses
+        it first. Already recorded commands stay valid. Releasing a closed
+        target does nothing. *)
+
+    val create_graphics_pipeline :
+      ?vertex_layout:vertex_layout ->
+      ?vertex_layouts:vertex_buffer_layout list ->
+      ?blend:Blend.t ->
+      ?color_write_mask:color_component list ->
+      ?test:test ->
+      ?write:bool ->
+      device ->
+      format:texture_format ->
+      depth_format:format ->
+      vertex:vertex shader ->
+      fragment:fragment shader ->
+      primitive:primitive ->
+      graphics_pipeline
+    (** Like {!Gpu.create_graphics_pipeline}, for a pass with both formats. The
+        default test is [Less]: draw when incoming depth is less than stored
+        depth. Depth writes default to on unless the test is [Disabled]. With
+        [Disabled], draw an overlay in the same pass without reading or writing
+        depth. *)
+
+    val create_swapchain_pipeline :
+      ?vertex_layout:vertex_layout ->
+      ?vertex_layouts:vertex_buffer_layout list ->
+      ?blend:Blend.t ->
+      ?color_write_mask:color_component list ->
+      ?test:test ->
+      ?write:bool ->
+      swapchain ->
+      depth_format:format ->
+      vertex:vertex shader ->
+      fragment:fragment shader ->
+      primitive:primitive ->
+      graphics_pipeline
+    (** Like [create_graphics_pipeline], using the claim's color format. *)
+
+    val begin_render_pass :
+      ?mip_level:int ->
+      ?store:store_op ->
+      ?cycle:bool ->
+      ?depth_load:load ->
+      ?depth_store:store_op ->
+      command_buffer ->
+      target:texture ->
+      load:load_op ->
+      depth:target ->
+      render_pass
+    (** Like {!Gpu.begin_render_pass}, with an extra depth target from the
+        command buffer's device. Its size must match the selected color level.
+        Both targets stay open until the pass ends. Depth defaults to [Clear 1.]
+        and [Discard]. Pass [~depth_store:Store] before loading the result in
+        another pass. [cycle] applies only to the color target. *)
+
+    val begin_swapchain_render_pass :
+      ?depth_load:load ->
+      ?depth_store:store_op ->
+      command_buffer ->
+      swapchain ->
+      clear:Color.t ->
+      depth:target ->
+      window_pass
+    (** Wait for a window image. The depth target must belong to the claim's
+        device. On [Pass pass], end the pass and submit the buffer. On
+        [No_image], the buffer stays open and you can cancel it. If the image
+        size differs from the depth target, clear the window image with [clear],
+        submit the buffer, and return [Resize_depth (w, h)]. Allocate a matching
+        depth target before the next frame. The depth load and store defaults
+        match [begin_render_pass]. Errors from image acquisition or pass setup
+        consume the buffer, as in {!Gpu.begin_swapchain_render_pass}. *)
+  end
 end
 
 type +'access texture

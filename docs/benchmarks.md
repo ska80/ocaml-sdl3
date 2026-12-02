@@ -78,6 +78,20 @@ Scene update and draw recording took about the same time in both runs. Most of t
 `Renderer.present`, which includes driver work and waits. It does not measure GPU time.  The Vulkan
 run used a software driver. These short runs do not rank the two backends in general.
 
+### 2D results before and after depth support
+
+Both native release builds drew 16,384 sprites at 640 × 360 without a depth target. On Linux with
+SDL 3.4.22 and OCaml 5.5.2, each build ran five times per renderer. Each run measured 120 frames
+after 30 warm-up frames. The table shows the median of each frame-time percentile across the runs.
+
+| Renderer | Before: CPU p50 / p95 | After: CPU p50 / p95 |
+| --- | ---: | ---: |
+| Software, dummy video | 3.010 / 3.290 ms | 3.045 / 3.302 ms |
+| SDL `gpu`, offscreen Vulkan on llvmpipe | 22.394 / 32.556 ms | 21.688 / 31.650 ms |
+
+Both builds reported 0.8 allocated OCaml bytes and one binding draw per frame. The frame-time
+differences were within run-to-run variation. Neither test measures the cost of a depth pass.
+
 ## Tilemap benchmark
 
 From the repository root, run the native release build:

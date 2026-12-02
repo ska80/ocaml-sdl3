@@ -200,6 +200,56 @@ as both target and sampler in one pass. To display the result, sample the textur
 pass. You can record both passes in one command buffer and submit them together. The binding allows
 one open render pass per device.
 
+## Draw with depth
+
+A depth target stores one depth value for each pixel. A depth test compares a new value to the
+stored one. With the default test, `Less`, nearer triangles obscure farther ones regardless of draw
+order. The shader still supplies positions. With a perspective projection, send depths from 0 at the
+near plane to 1 at the far plane after division by `w`.
+
+Use `Gpu.Depth.create_target` to allocate a target on the drawing device. `D16_unorm` works on all
+SDL GPU drivers. For `D24_unorm` or `D32_float`, call `Gpu.Depth.supports_format` first. Pass that
+same format as `~depth_format` to `Gpu.Depth.create_graphics_pipeline` or
+`Gpu.Depth.create_swapchain_pipeline`.
+
+For an offscreen draw, use `Gpu.Depth.begin_render_pass`. The depth target must match the size of
+the selected color level. By default, the pass clears depth to `1.` and discards it at the end. If a
+later pass needs those values, pass `~depth_store:Store` in the first pass and `~depth_load:Load` in
+the next. Do not load depth that you did not store.
+
+For window drawing, start with a target the size from `Window.size_in_pixels`. Reuse it across
+frames. This function records one frame and returns `Some (w, h)` if SDL gives it an image of a
+different size:
+
+```ocaml
+let draw_window device claim ~depth ~pipeline draw =
+  let open Sdl3.Gpu in
+  let commands = acquire_command_buffer device in
+  Fun.protect ~finally:(fun () -> cancel_command_buffer commands) (fun () ->
+      match Depth.begin_swapchain_render_pass commands claim
+              ~clear:(Sdl3.Color.rgb 0 0 0) ~depth with
+      | No_image -> None
+      | Resize_depth (w, h) -> Some (w, h)
+      | Pass pass ->
+          Fun.protect
+            ~finally:(fun () ->
+              end_render_pass pass;
+              submit_command_buffer commands)
+            (fun () ->
+              bind_graphics_pipeline pass pipeline;
+              draw commands pass);
+          None)
+```
+
+On `Resize_depth`, the call cleared the window image and submitted the command buffer. Release the
+old target and make one of the reported size before the next frame. If only the size changed, keep
+the pipeline. End each pass before releasing its target. Release the target before the device.
+
+Pass `~write:false` to test depth without changing the stored values. For a 2D overlay after the
+scene, create a pipeline with `~test:Disabled` and the same depth format. Draw it last in the same
+pass. This pipeline neither tests nor writes depth. Existing color-only passes and the 2D renderer
+do not need depth targets. Depth targets do not support sampling, stencil, or multisampling.
+
 ## Use smaller texture levels
 
 A mip level is a smaller image in the same texture. Use `~mip_levels` when you create the texture.

@@ -764,6 +764,108 @@ module Gpu = struct
 
   external clear_and_present : swapchain -> Color.t -> bool
     = "osdl_gpu_clear_and_present"
+
+  module Depth = struct
+    type target = texture
+
+    type format = D16_unorm | D24_unorm | D32_float
+
+    type test =
+      | Disabled
+      | Never
+      | Less
+      | Equal
+      | Less_equal
+      | Greater
+      | Not_equal
+      | Greater_equal
+      | Always
+
+    type load = Load | Clear of float | Dont_care
+
+    type window_pass =
+      | No_image
+      | Pass of render_pass
+      | Resize_depth of int * int
+
+    external supports_format : device -> format -> bool
+      = "osdl_gpu_supports_depth_format"
+
+    external create_target : device -> format:format -> w:int -> h:int -> target
+      = "osdl_gpu_create_depth_target"
+
+    external target_format : target -> format = "osdl_gpu_depth_target_format"
+
+    let target_size target = texture_size target
+
+    let release_target = release_texture
+
+    type pipeline_target =
+      | Offscreen of device * texture_format
+      | Window of swapchain
+
+    type pipeline_state = { format : format; test : test; write : bool }
+
+    external create_pipeline :
+      ?vertex_layout:vertex_layout ->
+      ?vertex_layouts:vertex_buffer_layout list ->
+      ?blend:Blend.t ->
+      ?color_write_mask:color_component list ->
+      pipeline_target ->
+      vertex:vertex shader ->
+      fragment:fragment shader ->
+      primitive:primitive ->
+      pipeline_state ->
+      graphics_pipeline
+      = "osdl_gpu_create_depth_pipeline_byte" "osdl_gpu_create_depth_pipeline"
+
+    let state ?(test = Less) ?write format =
+      let write = Option.value write ~default:(test <> Disabled) in
+      { format; test; write }
+
+    let create_graphics_pipeline ?vertex_layout ?vertex_layouts ?blend
+        ?color_write_mask ?test ?write device ~format ~depth_format ~vertex
+        ~fragment ~primitive =
+      create_pipeline ?vertex_layout ?vertex_layouts ?blend ?color_write_mask
+        (Offscreen (device, format))
+        ~vertex ~fragment ~primitive
+        (state ?test ?write depth_format)
+
+    let create_swapchain_pipeline ?vertex_layout ?vertex_layouts ?blend
+        ?color_write_mask ?test ?write claim ~depth_format ~vertex ~fragment
+        ~primitive =
+      create_pipeline ?vertex_layout ?vertex_layouts ?blend ?color_write_mask
+        (Window claim) ~vertex ~fragment ~primitive
+        (state ?test ?write depth_format)
+
+    type attachment = { target : target; load : load; store : store_op }
+
+    external begin_render_pass_raw :
+      ?mip_level:int ->
+      ?store:store_op ->
+      ?cycle:bool ->
+      command_buffer ->
+      target:texture ->
+      load:load_op ->
+      attachment ->
+      render_pass
+      = "osdl_gpu_begin_depth_render_pass_byte"
+        "osdl_gpu_begin_depth_render_pass"
+
+    let begin_render_pass ?mip_level ?store ?cycle ?(depth_load = Clear 1.)
+        ?(depth_store = Discard) commands ~target ~load ~depth =
+      begin_render_pass_raw ?mip_level ?store ?cycle commands ~target ~load
+        { target = depth; load = depth_load; store = depth_store }
+
+    external begin_swapchain_render_pass_raw :
+      command_buffer -> swapchain -> clear:Color.t -> attachment -> window_pass
+      = "osdl_gpu_begin_depth_swapchain_render_pass"
+
+    let begin_swapchain_render_pass ?(depth_load = Clear 1.)
+        ?(depth_store = Discard) commands claim ~clear ~depth =
+      begin_swapchain_render_pass_raw commands claim ~clear
+        { target = depth; load = depth_load; store = depth_store }
+  end
 end
 
 type +'access texture

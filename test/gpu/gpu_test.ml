@@ -930,6 +930,214 @@ let uniform_coordinates x y u v =
     [ x; y; u; v ];
   packed_bytes bytes
 
+let depth_targets device context =
+  let open Gpu in
+  let format = Depth.D16_unorm in
+  check (Depth.supports_format device format) "D16 depth support";
+  List.iter
+    (fun (w, h) -> invalid (fun () -> Depth.create_target device ~format ~w ~h))
+    [ (0, 1); (1, -1); (16385, 1) ];
+  List.iter
+    (fun format ->
+      if Depth.supports_format device format then
+        using Depth.release_target
+          (Depth.create_target device ~format ~w:4 ~h:2) (fun depth ->
+            check (Depth.target_format depth = format) "Depth target format";
+            check (Depth.target_size depth = (4, 2)) "Depth target size";
+            invalid (fun () -> destroy_device device)))
+    Depth.[ D16_unorm; D24_unorm; D32_float ];
+  let@ depth =
+    using Depth.release_target (Depth.create_target device ~format ~w:4 ~h:2)
+  in
+  let@ color =
+    using release_texture
+      (create_texture device ~mip_levels:2 ~format:Rgba8_unorm
+         ~usage:Color_target ~w:8 ~h:4)
+  in
+  let@ other =
+    using destroy_device
+      (create_device ~driver:(driver device) context (shader_formats device))
+  in
+  let@ foreign =
+    using Depth.release_target (Depth.create_target other ~format ~w:4 ~h:2)
+  in
+  let@ commands = using cancel_command_buffer (acquire_command_buffer device) in
+  let start ?mip_level ?depth_load depth =
+    Depth.begin_render_pass ?mip_level ?depth_load commands ~target:color
+      ~load:(Clear (Color.rgb 0 0 0))
+      ~depth
+  in
+  invalid (fun () -> start depth);
+  invalid (fun () -> start ~mip_level:1 foreign);
+  List.iter
+    (fun value ->
+      invalid (fun () -> start ~mip_level:1 ~depth_load:(Clear value) depth))
+    [ -0.125; 1.125; nan; infinity ];
+  Domain.join
+    (Domain.spawn (fun () -> invalid (fun () -> Depth.release_target depth)));
+  using end_render_pass (start ~mip_level:1 depth) (fun pass ->
+      Gc.full_major ();
+      check (render_pass_size pass = (4, 2)) "Depth matches the color mip level";
+      invalid (fun () -> Depth.release_target depth);
+      invalid (fun () -> release_texture color);
+      invalid (fun () -> cancel_command_buffer commands);
+      end_render_pass pass);
+  Depth.release_target depth;
+  invalid (fun () -> Depth.target_size depth);
+  invalid (fun () -> Depth.target_format depth);
+  invalid (fun () -> start ~mip_level:1 depth);
+  using release_fence (submit_and_acquire_fence commands) wait_fence
+
+let depth_vertex device =
+  Gpu.create_shader device ~stage:Vertex ~format:Spirv ~uniform_buffers:1
+    (shader_code "depth.vert.spv")
+
+let depth_fragment device =
+  Gpu.create_shader device ~stage:Fragment ~format:Spirv
+    (shader_code "mesh.frag.spv")
+
+let draw_depth commands pass pipeline uniforms =
+  let open Gpu in
+  bind_graphics_pipeline pass pipeline;
+  push_uniform_data commands ~stage:Vertex ~slot:0 uniforms;
+  draw_primitives pass ~vertices:3
+
+let depth_rendering device =
+  let open Gpu in
+  let black = Color.rgb 0 0 0 and red = Color.rgb 255 0 0 in
+  let blue = Color.rgb 0 0 255 in
+  let format = Rgba8_unorm and depth_format = Depth.D16_unorm in
+  let@ color =
+    using release_texture
+      (create_texture device ~format ~usage:Color_target ~w:4 ~h:4)
+  in
+  let@ depth =
+    using Depth.release_target
+      (Depth.create_target device ~format:depth_format ~w:4 ~h:4)
+  in
+  let@ vertex = using release_shader (depth_vertex device) in
+  let@ fragment = using release_shader (depth_fragment device) in
+  let pipeline ?test ?write depth_format =
+    Depth.create_graphics_pipeline ?test ?write device ~format ~depth_format
+      ~vertex ~fragment ~primitive:Triangle_list
+  in
+  invalid (fun () -> pipeline ~test:Disabled ~write:true depth_format);
+  let@ solid = using release_graphics_pipeline (pipeline depth_format) in
+  let@ read_only =
+    using release_graphics_pipeline (pipeline ~write:false depth_format)
+  in
+  let@ overlay =
+    using release_graphics_pipeline (pipeline ~test:Disabled depth_format)
+  in
+  let@ no_depth =
+    using release_graphics_pipeline
+      (create_graphics_pipeline device ~format ~vertex ~fragment
+         ~primitive:Triangle_list)
+  in
+  let run ?depth_load ?depth_store f =
+    submit_gpu device (fun commands ->
+        using end_render_pass
+          (Depth.begin_render_pass ?depth_load ?depth_store commands
+             ~target:color ~load:(Clear black) ~depth)
+          (f commands))
+  in
+  let expect c message =
+    check (color_target_matches device color c ~tolerance:0) message
+  in
+  let near = uniform_coordinates 0.25 1. 0. 0. in
+  let far = uniform_coordinates 0.75 0. 0. 1. in
+  let closer = uniform_coordinates 0.125 0. 1. 0. in
+  let middle = uniform_coordinates 0.1875 0. 0. 1. in
+  submit_gpu device (fun commands ->
+      with_color_pass commands ~target:color ~load:(Clear black) (fun pass ->
+          invalid (fun () -> bind_graphics_pipeline pass solid)));
+  let other_formats = Depth.[ D24_unorm; D32_float ] in
+  (match List.find_opt (Depth.supports_format device) other_formats with
+  | None -> ()
+  | Some format ->
+      using release_graphics_pipeline (pipeline format) (fun mismatch ->
+          run (fun _ pass ->
+              invalid (fun () -> bind_graphics_pipeline pass mismatch))));
+  List.iter
+    (fun (first, second) ->
+      run ~depth_store:Store (fun commands pass ->
+          invalid (fun () -> bind_graphics_pipeline pass no_depth);
+          draw_depth commands pass solid first;
+          draw_depth commands pass solid second);
+      expect red "Near pixels win in both draw orders")
+    [ (near, far); (far, near) ];
+  run ~depth_load:Load ~depth_store:Store (fun commands pass ->
+      draw_depth commands pass read_only far);
+  expect black "Load stored depth and test it without writes";
+  run ~depth_load:Load (fun commands pass ->
+      draw_depth commands pass read_only closer;
+      draw_depth commands pass solid middle);
+  expect blue "Read-only draws leave depth unchanged";
+  run ~depth_load:(Clear 0.125) (fun commands pass ->
+      draw_depth commands pass solid near);
+  expect black "Clear to a depth other than one";
+  run (fun commands pass ->
+      draw_depth commands pass solid near;
+      draw_depth commands pass overlay far);
+  expect blue "A depth-disabled overlay draws in the depth pass";
+  using release_graphics_pipeline (pipeline ~test:Greater depth_format)
+    (fun reversed ->
+      run ~depth_load:(Clear 0.) (fun commands pass ->
+          draw_depth commands pass reversed far;
+          draw_depth commands pass reversed near);
+      expect blue "Greater selects the larger depth")
+
+let depth_window device claim =
+  let open Gpu in
+  let clear = Color.rgb 0 0 0 and depth_format = Depth.D16_unorm in
+  let with_depth ~w ~h =
+    using Depth.release_target
+      (Depth.create_target device ~format:depth_format ~w ~h)
+  in
+  let with_commands f =
+    using cancel_command_buffer (acquire_command_buffer device) f
+  in
+  let w, h =
+    with_depth ~w:1 ~h:1 (fun depth ->
+        with_commands (fun commands ->
+            match
+              Depth.begin_swapchain_render_pass commands claim ~clear ~depth
+            with
+            | Resize_depth (w, h) ->
+                check (w > 1 && h > 1) "Resize reports actual window size";
+                invalid (fun () -> submit_command_buffer commands);
+                (w, h)
+            | No_image -> failwith "No image for the depth resize test"
+            | Pass pass ->
+                end_render_pass pass;
+                submit_command_buffer commands;
+                failwith "An undersized depth target was accepted"))
+  in
+  let@ depth = with_depth ~w ~h in
+  let@ commands = with_commands in
+  match Depth.begin_swapchain_render_pass commands claim ~clear ~depth with
+  | No_image -> failwith "No image for depth drawing"
+  | Resize_depth _ -> failwith "The replacement depth target should fit"
+  | Pass pass ->
+      Fun.protect
+        ~finally:(fun () ->
+          end_render_pass pass;
+          using release_fence (submit_and_acquire_fence commands) wait_fence)
+        (fun () ->
+          Gc.full_major ();
+          check (render_pass_size pass = (w, h)) "Window depth pass size";
+          invalid (fun () -> Depth.release_target depth);
+          if List.mem Spirv (shader_formats device) then
+            let@ vertex = using release_shader (depth_vertex device) in
+            let@ fragment = using release_shader (depth_fragment device) in
+            let@ pipeline =
+              using release_graphics_pipeline
+                (Depth.create_swapchain_pipeline claim ~depth_format ~vertex
+                   ~fragment ~primitive:Triangle_list)
+            in
+            draw_depth commands pass pipeline
+              (uniform_coordinates 0.25 1. 0. 0.))
+
 let upload_resource_textures device commands a b index =
   let open Gpu in
   let pixels reds =
@@ -2065,6 +2273,7 @@ let window device context =
           frames claim;
           wrong_device device context claim;
           render_pass device claim;
+          depth_window device claim;
           if List.mem Gpu.Spirv (Gpu.shader_formats device) then (
             triangle device context claim;
             mesh device claim;
@@ -2107,9 +2316,11 @@ let () =
           texture_mipmaps device;
           srgb_mipmaps device;
           texture_copies device;
+          depth_targets device context;
           if List.mem Gpu.Spirv (Gpu.shader_formats device) then (
             shader_checks device;
             offscreen_rendering device;
+            depth_rendering device;
             offscreen_sampling device;
             sample_generated_mips device;
             sampler_modes device;
