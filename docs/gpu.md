@@ -248,7 +248,45 @@ the pipeline. End each pass before releasing its target. Release the target befo
 Pass `~write:false` to test depth without changing the stored values. For a 2D overlay after the
 scene, create a pipeline with `~test:Disabled` and the same depth format. Draw it last in the same
 pass. This pipeline neither tests nor writes depth. Existing color-only passes and the 2D renderer
-do not need depth targets. Depth targets do not support sampling, stencil, or multisampling.
+do not need depth targets. A `Gpu.Depth.target` has one sample per pixel and cannot be sampled.
+
+## Smooth triangle edges
+
+Multisample anti-aliasing checks coverage at several points in each pixel. To resolve the draw, the
+GPU combines those samples into one color per pixel.
+
+Choose `Two`, `Four`, or `Eight` samples with `Gpu.Multisample.supports_color_format`. If you use
+depth, also call `Gpu.Multisample.supports_depth_format` with the same count. If no count fits, use
+a single-sample pass. `Gpu.Multisample.create_target` creates the color storage and, if you pass
+`~depth_format`, a matching depth buffer. Use `Gpu.Multisample.create_graphics_pipeline` with that
+target. The pipeline uses the target's formats and sample count.
+
+Create a separate `Gpu.texture` with the same size and color format. Use `Sampled_color_target` if a
+later shader reads it. This function clears the multisample target and draws into it. Ending the
+pass resolves the result into level zero of `resolve`:
+
+```ocaml
+let draw_multisampled commands ~target ~resolve ~pipeline draw =
+  let open Sdl3.Gpu in
+  let pass =
+    Multisample.begin_render_pass commands ~target ~resolve
+      ~clear:(Sdl3.Color.rgb 0 0 0)
+  in
+  Fun.protect
+    ~finally:(fun () -> end_render_pass pass)
+    (fun () ->
+      bind_graphics_pipeline pass pipeline;
+      draw pass)
+```
+
+If the target has depth, the pass clears it to `1.` unless you pass `~clear_depth`. The pass keeps
+only the resolved color. It does not keep multisample color or depth for the next pass. After the
+pass ends, sample the resolve texture in a later pass or copy its pixels back to OCaml.
+
+To display the result, draw with the resolved texture in a window pass. This API does not resolve
+directly into the window image. Keep both targets open until the multisample pass ends. Release the
+multisample target with `Gpu.Multisample.release_target` and the resolve texture with
+`Gpu.release_texture`. Existing GPU passes and the 2D renderer still use their current settings.
 
 ## Use smaller texture levels
 

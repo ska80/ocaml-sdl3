@@ -8,9 +8,9 @@ the event loop and decides when to release resources.
 
 - [Draw 2D scenes](docs/rendering.md): Draw many sprites in order with one batch. Render into
   textures. Use the `gpu` driver to apply [custom shaders](docs/rendering.md#apply-a-fragment-effect).
-- [Build GPU effects](docs/gpu.md): Draw 3D meshes with [depth
-  testing](docs/gpu.md#draw-with-depth).  Draw many copies of the same geometry in one call. Use the
-  output of one pass in the next, or copy rendered pixels back to OCaml buffers.
+- [Build GPU effects](docs/gpu.md): Draw 3D meshes with [depth testing](docs/gpu.md#draw-with-depth).
+  Use [multisampling](docs/gpu.md#smooth-triangle-edges) for smoother edges. Draw many copies of one
+  mesh in one call. Use the output of one pass in the next, or copy pixels back to OCaml buffers.
 - [Load assets and draw text](docs/assets.md): Load animations, swap sprite palettes, and decode
   BMPs off the main thread. Edit reusable text and draw it to a surface or with a renderer. For GPU
   drawing, use a [glyph atlas](docs/gpu.md#draw-text-from-a-glyph-atlas), a texture that stores

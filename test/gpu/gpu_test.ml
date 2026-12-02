@@ -60,9 +60,8 @@ let gpu_buffer_matches device src expected =
   read_download_buffer dst actual;
   bytes_match actual expected
 
-let gpu_texture_matches device src expected ~tolerance =
+let gpu_texture_data device src ~size =
   let open Gpu in
-  let size = String.length expected in
   let@ dst =
     using release_download_buffer
       (create_download_buffer device ~size:((size + 3) land lnot 3))
@@ -71,6 +70,10 @@ let gpu_texture_matches device src expected ~tolerance =
       with_copy_pass commands (fun pass -> download_from_texture pass ~src ~dst));
   let actual = byte_buffer size in
   read_download_buffer dst actual;
+  actual
+
+let gpu_texture_matches device src expected ~tolerance =
+  let actual = gpu_texture_data device src ~size:(String.length expected) in
   bytes_match ~tolerance actual expected
 
 let create_color_target device claim =
@@ -1137,6 +1140,191 @@ let depth_window device claim =
             in
             draw_depth commands pass pipeline
               (uniform_coordinates 0.25 1. 0. 0.))
+
+let multisample_color device context ~format ~samples =
+  let open Gpu in
+  let clear = Color.rgb 0 0 0 in
+  let w = 16 and h = 16 in
+  invalid (fun () -> Multisample.create_target device ~format ~samples ~w:0 ~h);
+  let@ target =
+    using Multisample.release_target
+      (Multisample.create_target device ~format ~samples ~w ~h)
+  in
+  check (Multisample.target_size target = (w, h)) "Multisample target size";
+  check (Multisample.target_depth_format target = None) "Color-only target";
+  invalid (fun () -> destroy_device device);
+  let with_texture device ~format ~usage ~w =
+    using release_texture (create_texture device ~format ~usage ~w ~h)
+  in
+  let@ resolve = with_texture device ~format ~usage:Sampled_color_target ~w in
+  let@ copy = with_texture device ~format ~usage:Color_target ~w in
+  let@ other =
+    using destroy_device
+      (create_device ~driver:(driver device) context (shader_formats device))
+  in
+  let@ foreign = with_texture other ~format ~usage:Color_target ~w in
+  let@ narrow = with_texture device ~format ~usage:Color_target ~w:(w - 1) in
+  let@ wrong_format =
+    with_texture device ~format:Bgra8_unorm ~usage:Color_target ~w
+  in
+  let@ sampled = with_texture device ~format ~usage:Sampled ~w in
+  let@ vertex = using release_shader (triangle_vertex device) in
+  let@ fragment = using release_shader (triangle_fragment device) in
+  let make_pipeline ?test target =
+    Multisample.create_graphics_pipeline ?test target ~vertex ~fragment
+      ~primitive:Triangle_list
+  in
+  invalid (fun () -> make_pipeline ~test:Disabled target);
+  let@ multisample = using release_graphics_pipeline (make_pipeline target) in
+  let@ single =
+    using release_graphics_pipeline
+      (create_graphics_pipeline device ~format ~vertex ~fragment
+         ~primitive:Triangle_list)
+  in
+  let@ sample_vertex =
+    using release_shader
+      (create_shader device ~stage:Vertex ~format:Spirv ~samplers:1
+         ~uniform_buffers:1
+         (shader_code "resources.vert.spv"))
+  in
+  let@ sample_fragment =
+    using release_shader
+      (create_shader device ~stage:Fragment ~format:Spirv ~samplers:2
+         ~uniform_buffers:1
+         (shader_code "resources.frag.spv"))
+  in
+  let@ sample_pipeline =
+    using release_graphics_pipeline
+      (Multisample.create_graphics_pipeline target ~vertex:sample_vertex
+         ~fragment:sample_fragment ~primitive:Triangle_list)
+  in
+  let@ sampler =
+    using release_sampler (create_sampler device ~filter:Nearest)
+  in
+  let start ?clear_depth commands resolve =
+    Multisample.begin_render_pass ?clear_depth commands ~target ~resolve ~clear
+  in
+  submit_gpu device (fun commands ->
+      List.iter
+        (fun texture -> invalid (fun () -> start commands texture))
+        [ foreign; narrow; wrong_format; sampled ];
+      invalid (fun () -> start ~clear_depth:1. commands resolve);
+      using end_render_pass (start commands resolve) (fun pass ->
+          Gc.full_major ();
+          check (render_pass_size pass = (w, h)) "Resolved pass size";
+          invalid (fun () -> Multisample.release_target target);
+          invalid (fun () -> release_texture resolve);
+          invalid (fun () -> bind_graphics_pipeline pass single);
+          bind_graphics_pipeline pass sample_pipeline;
+          invalid (fun () ->
+              bind_samplers pass ~stage:Vertex [| (resolve, sampler) |]);
+          bind_graphics_pipeline pass multisample;
+          draw_primitives pass ~vertices:3);
+      Multisample.release_target target;
+      invalid (fun () -> Multisample.target_size target);
+      invalid (fun () -> start commands resolve);
+      blit_texture commands ~src:(texture_region resolve)
+        ~dst:(texture_region copy) ~load:Dont_care);
+  let pixels =
+    gpu_texture_data device (texture_region copy) ~size:(4 * w * h)
+  in
+  let clear_pixels = ref 0 and full_pixels = ref 0 and partial_pixels = ref 0 in
+  for pixel = 0 to (w * h) - 1 do
+    let blue = pixels.{(4 * pixel) + 2} in
+    if blue = 0 then incr clear_pixels
+    else if blue = 255 then incr full_pixels
+    else incr partial_pixels;
+    check (pixels.{(4 * pixel) + 3} = 255) "Resolved color stays opaque"
+  done;
+  check
+    (!clear_pixels > 0 && !full_pixels > 0 && !partial_pixels > 0)
+    "Resolve preserves partial coverage through a later blit";
+  submit_gpu device (fun commands ->
+      with_color_pass commands ~target:resolve ~load:(Clear clear) (fun pass ->
+          invalid (fun () -> bind_graphics_pipeline pass multisample)))
+
+let multisample_depth device ~format ~samples ~depth_format =
+  let open Gpu in
+  let black = Color.rgb 0 0 0 and red = Color.rgb 255 0 0 in
+  let@ target =
+    using Multisample.release_target
+      (Multisample.create_target device ~format ~samples ~depth_format ~w:4 ~h:4)
+  in
+  check
+    (Multisample.target_depth_format target = Some depth_format)
+    "Multisample depth format";
+  let@ resolve =
+    using release_texture
+      (create_texture device ~format ~usage:Color_target ~w:4 ~h:4)
+  in
+  let@ vertex = using release_shader (depth_vertex device) in
+  let@ fragment = using release_shader (depth_fragment device) in
+  let@ pipeline =
+    using release_graphics_pipeline
+      (Multisample.create_graphics_pipeline target ~vertex ~fragment
+         ~primitive:Triangle_list)
+  in
+  let near = uniform_coordinates 0.25 1. 0. 0. in
+  let far = uniform_coordinates 0.75 0. 0. 1. in
+  let draw ?clear_depth first second =
+    submit_gpu device (fun commands ->
+        let start ?clear_depth () =
+          Multisample.begin_render_pass ?clear_depth commands ~target ~resolve
+            ~clear:black
+        in
+        invalid (fun () -> start ~clear_depth:nan ());
+        using end_render_pass (start ?clear_depth ()) (fun pass ->
+            draw_depth commands pass pipeline first;
+            draw_depth commands pass pipeline second))
+  in
+  List.iter
+    (fun (first, second) ->
+      draw first second;
+      check
+        (color_target_matches device resolve red ~tolerance:0)
+        "Resolve preserves occlusion in either draw order")
+    [ (near, far); (far, near) ];
+  draw ~clear_depth:0. near far;
+  check
+    (color_target_matches device resolve black ~tolerance:0)
+    "Clear depth controls multisample occlusion"
+
+let multisampling device context =
+  let open Gpu in
+  let format = Rgba8_unorm in
+  let counts = Multisample.[ Four; Two; Eight ] in
+  let supported = Multisample.supports_color_format device ~format in
+  List.iter
+    (fun samples ->
+      if not (supported ~samples) then
+        match Multisample.create_target device ~format ~samples ~w:1 ~h:1 with
+        | exception Error _ -> ()
+        | target ->
+            Multisample.release_target target;
+            failwith "An unsupported sample count was accepted")
+    counts;
+  let counts = List.filter (fun samples -> supported ~samples) counts in
+  match counts with
+  | [] ->
+      Printf.eprintf "Skipping multisample draws: No supported sample count\n%!"
+  | samples :: _ -> (
+      multisample_color device context ~format ~samples;
+      let formats = Depth.[ D16_unorm; D24_unorm; D32_float ] in
+      let depth =
+        List.find_map
+          (fun samples ->
+            List.find_opt
+              (fun format ->
+                Multisample.supports_depth_format device ~format ~samples)
+              formats
+            |> Option.map (fun depth_format -> (samples, depth_format)))
+          counts
+      in
+      match depth with
+      | None ->
+          Printf.eprintf "Skipping multisample depth: No supported format\n%!"
+      | Some (samples, depth_format) ->
+          multisample_depth device ~format ~samples ~depth_format)
 
 let upload_resource_textures device commands a b index =
   let open Gpu in
@@ -2321,6 +2509,7 @@ let () =
             shader_checks device;
             offscreen_rendering device;
             depth_rendering device;
+            multisampling device context;
             offscreen_sampling device;
             sample_generated_mips device;
             sampler_modes device;

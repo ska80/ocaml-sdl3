@@ -1135,10 +1135,10 @@ module Gpu : sig
       the extra clip. Neither setting affects the pass's clear operation. *)
 
   val bind_graphics_pipeline : render_pass -> graphics_pipeline -> unit
-  (** Bind a live pipeline that matches the pass's device, color format, and
-      depth target, if present. Bind the vertex buffer and sampler slots that
-      the pipeline needs after each call. Uniform data stays in the command
-      buffer. *)
+  (** Bind a live pipeline that matches the pass's device, color format, sample
+      count, and depth target, if present. Bind the vertex buffer and sampler
+      slots that the pipeline needs after each call. Uniform data stays in the
+      command buffer. *)
 
   val bind_samplers :
     ?first_slot:int ->
@@ -1150,7 +1150,7 @@ module Gpu : sig
       pipeline's shader. [first_slot] defaults to zero. The range must fit the
       sampler count for that stage. The resources must belong to the pass's
       device. The textures must support sampling and cannot be the active color
-      target. An empty array does not change any slots. *)
+      target or its resolve texture. An empty array leaves all slots unchanged. *)
 
   val bind_vertex_buffer :
     ?slot:int -> ?offset:int -> render_pass -> vertex buffer -> unit
@@ -1314,6 +1314,82 @@ module Gpu : sig
         depth target before the next frame. The depth load and store defaults
         match [begin_render_pass]. Errors from image acquisition or pass setup
         consume the buffer, as in {!Gpu.begin_swapchain_render_pass}. *)
+  end
+
+  module Multisample : sig
+    (** Draw with several coverage samples per pixel for smoother edges. Each
+        pass combines the samples into an ordinary color texture at the end. *)
+
+    type samples = Two | Four | Eight
+
+    type target
+    (** A color target with an optional depth target of the same size and sample
+        count. It is separate from [texture] and [Depth.target]. *)
+
+    val supports_color_format :
+      device -> format:texture_format -> samples:samples -> bool
+    (** Test whether the device supports the sample count on this color format
+        for use as a render target. *)
+
+    val supports_depth_format :
+      device -> format:Depth.format -> samples:samples -> bool
+    (** Test whether the device supports the sample count on this depth format
+        for use as a render target. *)
+
+    val create_target :
+      ?depth_format:Depth.format ->
+      device ->
+      format:texture_format ->
+      samples:samples ->
+      w:int ->
+      h:int ->
+      target
+    (** Create an offscreen target with one mip level. Width and height must be
+        in [1, 16384]. If a format or sample count is unsupported, raise [Error]
+        instead of silently lowering the sample count. *)
+
+    val target_size : target -> int * int
+
+    val target_depth_format : target -> Depth.format option
+
+    val release_target : target -> unit
+    (** Release the color and depth storage. End a pass that uses this target
+        first. Recorded commands stay valid. Releasing a closed target does
+        nothing. *)
+
+    val create_graphics_pipeline :
+      ?vertex_layout:vertex_layout ->
+      ?vertex_layouts:vertex_buffer_layout list ->
+      ?blend:Blend.t ->
+      ?color_write_mask:color_component list ->
+      ?test:Depth.test ->
+      ?write:bool ->
+      target ->
+      vertex:vertex shader ->
+      fragment:fragment shader ->
+      primitive:primitive ->
+      graphics_pipeline
+    (** Use the target's device, formats, and sample count. With a depth buffer,
+        the default test and write rules match
+        {!Depth.create_graphics_pipeline}. Do not specify [test] or [write]
+        without a depth buffer. The pipeline does not keep the target open and
+        can use any matching target. *)
+
+    val begin_render_pass :
+      ?clear_depth:float ->
+      command_buffer ->
+      target:target ->
+      resolve:texture ->
+      clear:Color.t ->
+      render_pass
+    (** Clear the color and optional depth storage. Depth defaults to [1.]. If
+        you pass [clear_depth], the target needs depth and the value must be
+        finite and in [0, 1]. At the end of the pass, combine color samples into
+        level zero of [resolve] and discard the multisample contents. Both
+        targets must use the command buffer's device. The resolve texture needs
+        color-target usage and must match the target's size and color format.
+        End the pass before releasing either target or sampling the resolve
+        texture. *)
   end
 end
 

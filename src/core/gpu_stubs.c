@@ -471,6 +471,27 @@ CAMLprim value osdl_gpu_supports_depth_format(value device, value format) {
                                                  SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET));
 }
 
+static void osdl_gpu_check_image_size(intnat w, intnat h) {
+    if (w < 1 || h < 1 || w > 16384 || h > 16384)
+        caml_invalid_argument("GPU texture width and height must be in [1, 16384]");
+}
+
+static SDL_GPUTexture* osdl_gpu_make_image(SDL_GPUDevice* device, SDL_GPUTextureFormat format,
+                                           SDL_GPUTextureUsageFlags usage, Uint32 w, Uint32 h,
+                                           Uint32 levels, SDL_GPUSampleCount samples) {
+    SDL_GPUTextureCreateInfo info = {
+        .type                 = SDL_GPU_TEXTURETYPE_2D,
+        .format               = format,
+        .usage                = usage,
+        .width                = w,
+        .height               = h,
+        .layer_count_or_depth = 1,
+        .num_levels           = levels,
+        .sample_count         = samples,
+    };
+    return SDL_CreateGPUTexture(device, &info);
+}
+
 static value osdl_gpu_create_image(value device, value width, value height, intnat levels,
                                    SDL_GPUTextureFormat native, SDL_GPUTextureUsageFlags flags) {
     CAMLparam3(device, width, height);
@@ -480,8 +501,7 @@ static value osdl_gpu_create_image(value device, value width, value height, intn
 
     SDL_GPUDevice* d = osdl_live(device);
     intnat         w = Long_val(width), h = Long_val(height);
-    if (w < 1 || h < 1 || w > 16384 || h > 16384)
-        caml_invalid_argument("GPU texture width and height must be in [1, 16384]");
+    osdl_gpu_check_image_size(w, h);
     int max_levels = 1;
     for (intnat size = SDL_max(w, h); size > 1; size >>= 1)
         ++max_levels;
@@ -489,17 +509,8 @@ static value osdl_gpu_create_image(value device, value width, value height, intn
         caml_invalid_argument("The GPU mip level count must fit the texture dimensions");
 
     osdl_gpu_require_texture_format(d, native, flags);
-    SDL_GPUTextureCreateInfo info = {
-        .type                 = SDL_GPU_TEXTURETYPE_2D,
-        .format               = native,
-        .usage                = flags,
-        .width                = (Uint32)w,
-        .height               = (Uint32)h,
-        .layer_count_or_depth = 1,
-        .num_levels           = (Uint32)levels,
-        .sample_count         = SDL_GPU_SAMPLECOUNT_1,
-    };
-    SDL_GPUTexture* texture = SDL_CreateGPUTexture(d, &info);
+    SDL_GPUTexture* texture = osdl_gpu_make_image(d, native, flags, (Uint32)w, (Uint32)h,
+                                                  (Uint32)levels, SDL_GPU_SAMPLECOUNT_1);
     CAMLreturn(osdl_publish(handle, texture, "SDL_CreateGPUTexture"));
 }
 
@@ -554,6 +565,112 @@ CAMLprim value osdl_gpu_release_texture(value texture) {
     SDL_GPUTexture* ptr = osdl_take(texture);
     if (ptr) SDL_ReleaseGPUTexture(osdl_gpu_parent_device(texture), ptr);
     return Val_unit;
+}
+
+/* A multisample target owns its color texture and optional matching depth texture. */
+enum { GPU_MSAA_COLOR, GPU_MSAA_DEPTH, GPU_MSAA_SAMPLES, GPU_MSAA_DEPTH_FORMAT };
+
+static SDL_GPUSampleCount osdl_gpu_msaa_samples(value count) {
+    /* Gpu.Multisample.samples: Two | Four | Eight. */
+    static const SDL_GPUSampleCount samples[] = {SDL_GPU_SAMPLECOUNT_2, SDL_GPU_SAMPLECOUNT_4,
+                                                 SDL_GPU_SAMPLECOUNT_8};
+    return samples[Int_val(count)];
+}
+
+static bool osdl_gpu_supports_msaa(SDL_GPUDevice* device, SDL_GPUTextureFormat format,
+                                   SDL_GPUTextureUsageFlags usage, SDL_GPUSampleCount samples) {
+    return SDL_GPUTextureSupportsFormat(device, format, SDL_GPU_TEXTURETYPE_2D, usage) &&
+           SDL_GPUTextureSupportsSampleCount(device, format, samples);
+}
+
+CAMLprim value osdl_gpu_supports_multisample_color_format(value device, value format, value count) {
+    return Val_bool(
+        osdl_gpu_supports_msaa(osdl_live(device), osdl_gpu_texture_formats[Int_val(format)],
+                               SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, osdl_gpu_msaa_samples(count)));
+}
+
+CAMLprim value osdl_gpu_supports_multisample_depth_format(value device, value format, value count) {
+    return Val_bool(osdl_gpu_supports_msaa(
+        osdl_live(device), osdl_gpu_depth_formats[Int_val(format)],
+        SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, osdl_gpu_msaa_samples(count)));
+}
+
+static void osdl_gpu_require_msaa(SDL_GPUDevice* device, SDL_GPUTextureFormat format,
+                                  SDL_GPUTextureUsageFlags usage, SDL_GPUSampleCount samples) {
+    osdl_gpu_require_texture_format(device, format, usage);
+    if (!SDL_GPUTextureSupportsSampleCount(device, format, samples))
+        osdl_raise_error(
+            "SDL_GPUTextureSupportsSampleCount: Unsupported sample count for this format");
+}
+
+CAMLprim value osdl_gpu_create_multisample_target(value depth_format, value device, value format,
+                                                  value count, value width, value height) {
+    CAMLparam5(depth_format, device, format, count, width);
+    CAMLxparam1(height);
+    CAMLlocal3(target, color, depth);
+
+    const SDL_GPUTextureUsageFlags color_usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    const SDL_GPUTextureUsageFlags depth_usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+
+    SDL_GPUDevice*       d       = osdl_live(device);
+    SDL_GPUTextureFormat native  = osdl_gpu_texture_formats[Int_val(format)];
+    SDL_GPUSampleCount   samples = osdl_gpu_msaa_samples(count);
+    intnat               w = Long_val(width), h = Long_val(height);
+    osdl_gpu_check_image_size(w, h);
+    osdl_gpu_require_msaa(d, native, color_usage, samples);
+    SDL_GPUTextureFormat native_depth = SDL_GPU_TEXTUREFORMAT_INVALID;
+    if (Is_block(depth_format)) {
+        native_depth = osdl_gpu_depth_formats[Int_val(Some_val(depth_format))];
+        osdl_gpu_require_msaa(d, native_depth, depth_usage, samples);
+    }
+    color = osdl_new_gpu_texture(device, Val_unit, width, height, Val_int(1), native, color_usage);
+    depth = Val_unit;
+    if (native_depth != SDL_GPU_TEXTUREFORMAT_INVALID)
+        depth = osdl_new_gpu_texture(device, Val_unit, width, height, Val_int(1), native_depth,
+                                     depth_usage);
+    target = caml_alloc_4(0, color, depth, Val_int(samples), depth_format);
+
+    /* Allocate both OCaml handles first. If native depth allocation fails,
+     * release color before raising, without publishing either handle. */
+    SDL_GPUTexture* c =
+        osdl_gpu_make_image(d, native, color_usage, (Uint32)w, (Uint32)h, 1, samples);
+    if (!c) osdl_fail("SDL_CreateGPUTexture");
+    if (depth != Val_unit) {
+        SDL_GPUTexture* z =
+            osdl_gpu_make_image(d, native_depth, depth_usage, (Uint32)w, (Uint32)h, 1, samples);
+        if (!z) {
+            char message[1024];
+            osdl_error_message(message, sizeof(message), "SDL_CreateGPUTexture");
+            SDL_ReleaseGPUTexture(d, c);
+            osdl_raise_error(message);
+        }
+        osdl_publish(depth, z, "SDL_CreateGPUTexture");
+    }
+    osdl_publish(color, c, "SDL_CreateGPUTexture");
+    CAMLreturn(target);
+}
+
+CAMLprim value osdl_gpu_create_multisample_target_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_create_multisample_target(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]);
+}
+
+CAMLprim value osdl_gpu_multisample_target_size(value target) {
+    return osdl_gpu_texture_size(Val_none, Field(target, GPU_MSAA_COLOR));
+}
+
+CAMLprim value osdl_gpu_multisample_target_depth_format(value target) {
+    osdl_gpu_live_texture(Field(target, GPU_MSAA_COLOR));
+    return Field(target, GPU_MSAA_DEPTH_FORMAT);
+}
+
+CAMLprim value osdl_gpu_release_multisample_target(value target) {
+    CAMLparam1(target);
+    /* Check color first: the pass holds both textures open. */
+    osdl_gpu_release_texture(Field(target, GPU_MSAA_COLOR));
+    value depth = Field(target, GPU_MSAA_DEPTH);
+    if (depth != Val_unit) osdl_gpu_release_texture(depth);
+    CAMLreturn(Val_unit);
 }
 
 static SDL_GPUFilter osdl_gpu_filter(value filter) {
@@ -693,6 +810,7 @@ enum {
     GPU_PIPELINE_FRAGMENT_SAMPLERS,
     GPU_PIPELINE_UNIFORM_MASK,
     GPU_PIPELINE_DEPTH_FORMAT,
+    GPU_PIPELINE_SAMPLES,
     GPU_MAX_VERTEX_ATTRIBUTES = 16,
     GPU_MAX_VERTEX_BUFFERS    = 16,
 };
@@ -861,7 +979,8 @@ static SDL_GPUDepthStencilState osdl_gpu_depth_state(value config) {
 /* An unspecified native format means that owner is a window claim. */
 static value osdl_gpu_create_pipeline(value layout, value layouts, value blend, value write_mask,
                                       value owner, value vertex, value fragment, value primitive,
-                                      SDL_GPUTextureFormat format, value depth_config) {
+                                      SDL_GPUTextureFormat format, value depth_config,
+                                      SDL_GPUSampleCount samples) {
     CAMLparam5(layout, layouts, blend, write_mask, owner);
     CAMLxparam4(vertex, fragment, primitive, depth_config);
     CAMLlocal4(device, cell, pipeline, strides);
@@ -886,8 +1005,9 @@ static value osdl_gpu_create_pipeline(value layout, value layouts, value blend, 
     unsigned vertex_uniforms   = (1u << Int_val(Field(vertex, GPU_SHADER_UNIFORMS))) - 1;
     unsigned fragment_uniforms = (1u << Int_val(Field(fragment, GPU_SHADER_UNIFORMS))) - 1;
     unsigned mask              = vertex_uniforms | (fragment_uniforms << GPU_MAX_UNIFORMS);
-    pipeline = caml_alloc_8(0, cell, device, Val_unit, strides, Field(vertex, GPU_SHADER_SAMPLERS),
-                            Field(fragment, GPU_SHADER_SAMPLERS), Val_int(mask), Val_unit);
+    pipeline = caml_alloc_9(0, cell, device, Val_unit, strides, Field(vertex, GPU_SHADER_SAMPLERS),
+                            Field(fragment, GPU_SHADER_SAMPLERS), Val_int(mask), Val_unit,
+                            Val_int(samples));
 
     /* Sdl3.Gpu.primitive constructor order. */
     static const SDL_GPUPrimitiveType primitives[] = {
@@ -918,7 +1038,7 @@ static value osdl_gpu_create_pipeline(value layout, value layouts, value blend, 
         .rasterizer_state   = {.fill_mode         = SDL_GPU_FILLMODE_FILL,
                                .cull_mode         = SDL_GPU_CULLMODE_NONE,
                                .enable_depth_clip = true},
-        .multisample_state  = {.sample_count = SDL_GPU_SAMPLECOUNT_1},
+        .multisample_state  = {.sample_count = samples},
         .target_info        = {.color_target_descriptions = &target, .num_color_targets = 1},
     };
     SDL_GPUTextureFormat depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
@@ -939,7 +1059,8 @@ CAMLprim value osdl_gpu_create_graphics_pipeline(value layout, value layouts, va
                                                  value write_mask, value device, value format,
                                                  value vertex, value fragment, value primitive) {
     return osdl_gpu_create_pipeline(layout, layouts, blend, write_mask, device, vertex, fragment,
-                                    primitive, osdl_gpu_texture_formats[Int_val(format)], Val_unit);
+                                    primitive, osdl_gpu_texture_formats[Int_val(format)], Val_unit,
+                                    SDL_GPU_SAMPLECOUNT_1);
 }
 
 CAMLprim value osdl_gpu_create_graphics_pipeline_byte(value* argv, int argc) {
@@ -952,7 +1073,8 @@ CAMLprim value osdl_gpu_create_swapchain_pipeline(value layout, value layouts, v
                                                   value write_mask, value claim, value vertex,
                                                   value fragment, value primitive) {
     return osdl_gpu_create_pipeline(layout, layouts, blend, write_mask, claim, vertex, fragment,
-                                    primitive, SDL_GPU_TEXTUREFORMAT_INVALID, Val_unit);
+                                    primitive, SDL_GPU_TEXTUREFORMAT_INVALID, Val_unit,
+                                    SDL_GPU_SAMPLECOUNT_1);
 }
 
 CAMLprim value osdl_gpu_create_swapchain_pipeline_byte(value* argv, int argc) {
@@ -969,13 +1091,31 @@ CAMLprim value osdl_gpu_create_depth_pipeline(value layout, value layouts, value
                                     ? osdl_gpu_texture_formats[Int_val(Field(target, 1))]
                                     : SDL_GPU_TEXTUREFORMAT_INVALID;
     return osdl_gpu_create_pipeline(layout, layouts, blend, write_mask, Field(target, 0), vertex,
-                                    fragment, primitive, format, config);
+                                    fragment, primitive, format, config, SDL_GPU_SAMPLECOUNT_1);
 }
 
 CAMLprim value osdl_gpu_create_depth_pipeline_byte(value* argv, int argc) {
     (void)argc;
     return osdl_gpu_create_depth_pipeline(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5],
                                           argv[6], argv[7], argv[8]);
+}
+
+CAMLprim value osdl_gpu_create_multisample_pipeline(value layout, value layouts, value blend,
+                                                    value write_mask, value target, value vertex,
+                                                    value fragment, value primitive,
+                                                    value depth_config) {
+    value color = Field(target, GPU_MSAA_COLOR);
+    osdl_gpu_live_texture(color);
+    return osdl_gpu_create_pipeline(layout, layouts, blend, write_mask, osdl_parent(color), vertex,
+                                    fragment, primitive, osdl_gpu_image_format(color),
+                                    Is_block(depth_config) ? Some_val(depth_config) : Val_unit,
+                                    Int_val(Field(target, GPU_MSAA_SAMPLES)));
+}
+
+CAMLprim value osdl_gpu_create_multisample_pipeline_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_create_multisample_pipeline(argv[0], argv[1], argv[2], argv[3], argv[4],
+                                                argv[5], argv[6], argv[7], argv[8]);
 }
 
 CAMLprim value osdl_gpu_release_graphics_pipeline(value pipeline) {
@@ -1569,6 +1709,12 @@ CAMLprim value osdl_gpu_blit_texture_byte(value* argv, int argc) {
     return osdl_gpu_blit_texture(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6]);
 }
 
+static float osdl_gpu_clear_depth(double clear) {
+    if (!(clear >= 0.0 && clear <= 1.0))
+        caml_invalid_argument("Clear depth must be a finite value in [0, 1]");
+    return (float)clear;
+}
+
 static value osdl_gpu_depth_attachment(value device, value config,
                                        SDL_GPUDepthStencilTargetInfo* info) {
     if (config == Val_unit) return Val_unit;
@@ -1587,10 +1733,7 @@ static value osdl_gpu_depth_attachment(value device, value config,
     /* Gpu.Depth.load: Load | Clear of float | Dont_care. */
     value load = Field(config, 1);
     if (Is_block(load)) {
-        double clear = Double_val(Field(load, 0));
-        if (!(clear >= 0.0 && clear <= 1.0))
-            caml_invalid_argument("Clear depth must be a finite value in [0, 1]");
-        info->clear_depth = (float)clear;
+        info->clear_depth = osdl_gpu_clear_depth(Double_val(Field(load, 0)));
         info->load_op     = SDL_GPU_LOADOP_CLEAR;
     } else {
         info->load_op = Int_val(load) == 0 ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_DONT_CARE;
@@ -1598,9 +1741,9 @@ static value osdl_gpu_depth_attachment(value device, value config,
     return target;
 }
 
-static bool osdl_gpu_depth_matches_size(value depth, Uint32 width, Uint32 height) {
-    return (Uint32)Long_val(Field(depth, GPU_TEXTURE_WIDTH)) == width &&
-           (Uint32)Long_val(Field(depth, GPU_TEXTURE_HEIGHT)) == height;
+static bool osdl_gpu_image_matches_size(value image, Uint32 width, Uint32 height) {
+    return (Uint32)Long_val(Field(image, GPU_TEXTURE_WIDTH)) == width &&
+           (Uint32)Long_val(Field(image, GPU_TEXTURE_HEIGHT)) == height;
 }
 
 static value osdl_gpu_publish_render_pass(value pass, SDL_GPURenderPass* ptr, value target,
@@ -1629,7 +1772,7 @@ static value osdl_gpu_begin_texture_pass(value level, value store, value cycle, 
     CAMLxparam2(load, depth_config);
     CAMLlocal1(pass);
 
-    pass = osdl_gpu_new_render_pass(buffer, depth_config != Val_unit);
+    pass = osdl_gpu_new_render_pass(buffer, depth_config != Val_unit, false);
 
     SDL_GPUCommandBuffer* commands = osdl_gpu_commands_without_pass(buffer);
     SDL_GPUTexture*       texture  = osdl_gpu_live_texture(target);
@@ -1656,7 +1799,7 @@ static value osdl_gpu_begin_texture_pass(value level, value store, value cycle, 
 
     SDL_GPUDepthStencilTargetInfo depth_info;
     value depth = osdl_gpu_depth_attachment(device, depth_config, &depth_info);
-    if (depth != Val_unit && !osdl_gpu_depth_matches_size(depth, mip.w, mip.h))
+    if (depth != Val_unit && !osdl_gpu_image_matches_size(depth, mip.w, mip.h))
         caml_invalid_argument("The GPU depth target must match the color target's size");
     SDL_GPURenderPass* ptr =
         SDL_BeginGPURenderPass(commands, &info, 1, depth == Val_unit ? NULL : &depth_info);
@@ -1683,6 +1826,65 @@ CAMLprim value osdl_gpu_begin_depth_render_pass_byte(value* argv, int argc) {
     (void)argc;
     return osdl_gpu_begin_depth_render_pass(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5],
                                             argv[6]);
+}
+
+CAMLprim value osdl_gpu_begin_multisample_render_pass(value clear_depth, value buffer, value target,
+                                                      value resolve, value clear) {
+    CAMLparam5(clear_depth, buffer, target, resolve, clear);
+    CAMLlocal1(pass);
+
+    pass                           = osdl_gpu_new_render_pass(buffer, false, true);
+    SDL_GPUCommandBuffer* commands = osdl_gpu_commands_without_pass(buffer);
+    value                 device   = osdl_parent(buffer);
+    osdl_gpu_require_no_render_pass(device);
+
+    value           color       = Field(target, GPU_MSAA_COLOR);
+    value           depth       = Field(target, GPU_MSAA_DEPTH);
+    SDL_GPUTexture* color_ptr   = osdl_gpu_live_texture(color);
+    SDL_GPUTexture* resolve_ptr = osdl_gpu_live_texture(resolve);
+    osdl_gpu_require_owned_texture(resolve);
+    if (osdl_parent(color) != device || osdl_parent(resolve) != device)
+        caml_invalid_argument(
+            "Use multisample and resolve targets from the command buffer's GPU device");
+    if (!(osdl_gpu_image_usage(resolve) & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET))
+        caml_invalid_argument("The GPU resolve texture must support color targets");
+
+    SDL_GPUTextureFormat format = osdl_gpu_image_format(color);
+    Uint32               w      = (Uint32)Long_val(Field(color, GPU_TEXTURE_WIDTH));
+    Uint32               h      = (Uint32)Long_val(Field(color, GPU_TEXTURE_HEIGHT));
+    if (osdl_gpu_image_format(resolve) != format || !osdl_gpu_image_matches_size(resolve, w, h))
+        caml_invalid_argument(
+            "The GPU resolve texture must match the multisample target's size and format");
+    if (depth == Val_unit && Is_block(clear_depth))
+        caml_invalid_argument("The multisample target has no depth buffer to clear");
+
+    SDL_GPUColorTargetInfo color_info = {
+        .texture         = color_ptr,
+        .clear_color     = osdl_gpu_clear_color(clear),
+        .load_op         = SDL_GPU_LOADOP_CLEAR,
+        .store_op        = SDL_GPU_STOREOP_RESOLVE,
+        .resolve_texture = resolve_ptr,
+    };
+    SDL_GPUDepthStencilTargetInfo depth_info;
+    if (depth != Val_unit) {
+        float z =
+            Is_long(clear_depth) ? 1.0f : osdl_gpu_clear_depth(Double_val(Some_val(clear_depth)));
+        depth_info = (SDL_GPUDepthStencilTargetInfo){
+            .texture          = osdl_gpu_live_texture(depth),
+            .clear_depth      = z,
+            .load_op          = SDL_GPU_LOADOP_CLEAR,
+            .store_op         = SDL_GPU_STOREOP_DONT_CARE,
+            .stencil_load_op  = SDL_GPU_LOADOP_DONT_CARE,
+            .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE,
+        };
+    }
+    SDL_GPURenderPass* ptr =
+        SDL_BeginGPURenderPass(commands, &color_info, 1, depth != Val_unit ? &depth_info : NULL);
+    osdl_gpu_publish_render_pass(pass, ptr, color, depth, format, w, h);
+    Store_field(pass, GPU_PASS_RESOLVE_TARGET, resolve);
+    ++osdl_cell_val(resolve)->children;
+    Store_field(pass, GPU_PASS_SAMPLE_COUNT, Field(target, GPU_MSAA_SAMPLES));
+    CAMLreturn(pass);
 }
 
 /* Swapchain render passes. */
@@ -1730,7 +1932,7 @@ static value osdl_gpu_begin_window_pass(value buffer, value claim, value color,
     CAMLparam4(buffer, claim, color, depth_config);
     CAMLlocal3(pass, result, depth);
 
-    pass   = osdl_gpu_new_render_pass(buffer, depth_config != Val_unit);
+    pass   = osdl_gpu_new_render_pass(buffer, depth_config != Val_unit, false);
     /* Some and Gpu.Depth.Pass have the same representation. */
     result = caml_alloc_some(pass);
 
@@ -1762,7 +1964,7 @@ static value osdl_gpu_begin_window_pass(value buffer, value claim, value color,
         osdl_gpu_fail_frame(buffer, commands, true, "SDL_WaitAndAcquireGPUSwapchainTexture");
     }
 
-    bool resized = depth != Val_unit && !osdl_gpu_depth_matches_size(depth, width, height);
+    bool resized = depth != Val_unit && !osdl_gpu_image_matches_size(depth, width, height);
     SDL_GPURenderPass* ptr = osdl_gpu_begin_clear_pass(
         commands, image, color, depth == Val_unit || resized ? NULL : &depth_info);
     if (!ptr) osdl_gpu_fail_frame(buffer, commands, true, "SDL_BeginGPURenderPass");
@@ -1846,6 +2048,8 @@ CAMLprim value osdl_gpu_bind_graphics_pipeline(value pass, value pipeline) {
         caml_invalid_argument("Use a pipeline from the render pass's GPU device");
     if (Field(pass, GPU_PASS_FORMAT) != Field(pipeline, GPU_PIPELINE_FORMAT))
         caml_invalid_argument("Use a pipeline that matches the render pass's pixel format");
+    if (Field(pipeline, GPU_PIPELINE_SAMPLES) != Val_int(osdl_gpu_pass_samples(pass)))
+        caml_invalid_argument("Use a pipeline that matches the render pass's sample count");
     value                depth = osdl_gpu_pass_depth_target(pass);
     SDL_GPUTextureFormat format =
         depth == Val_unit ? SDL_GPU_TEXTUREFORMAT_INVALID : osdl_gpu_image_format(depth);
@@ -1902,6 +2106,8 @@ CAMLprim value osdl_gpu_bind_samplers(value first_slot, value pass, value stage,
             caml_invalid_argument("The GPU texture must support sampling");
         if (tex == Field(pass, GPU_PASS_TARGET))
             caml_invalid_argument("Do not sample the color target in its own GPU render pass");
+        if (tex == osdl_gpu_pass_resolve_target(pass))
+            caml_invalid_argument("Do not sample the resolve texture in its own GPU render pass");
         native[i] = (SDL_GPUTextureSamplerBinding){.texture = t, .sampler = s};
         pairs[i]  = pair;
     }
@@ -2122,6 +2328,11 @@ CAMLprim value osdl_gpu_end_render_pass(value pass) {
         if (depth != Val_unit) {
             --osdl_cell_val(depth)->children;
             Store_field(pass, GPU_PASS_DEPTH_TARGET, Val_unit);
+        }
+        value resolve = osdl_gpu_pass_resolve_target(pass);
+        if (resolve != Val_unit) {
+            --osdl_cell_val(resolve)->children;
+            Store_field(pass, GPU_PASS_RESOLVE_TARGET, Val_unit);
         }
         Store_field(device, GPU_DEVICE_RENDERING, Val_false);
         Store_field(pass, GPU_PASS_PIPELINE, Val_unit);

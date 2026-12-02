@@ -866,6 +866,73 @@ module Gpu = struct
       begin_swapchain_render_pass_raw commands claim ~clear
         { target = depth; load = depth_load; store = depth_store }
   end
+
+  module Multisample = struct
+    type samples = Two | Four | Eight
+
+    type target
+
+    external supports_color_format :
+      device -> format:texture_format -> samples:samples -> bool
+      = "osdl_gpu_supports_multisample_color_format"
+
+    external supports_depth_format :
+      device -> format:Depth.format -> samples:samples -> bool
+      = "osdl_gpu_supports_multisample_depth_format"
+
+    external create_target :
+      ?depth_format:Depth.format ->
+      device ->
+      format:texture_format ->
+      samples:samples ->
+      w:int ->
+      h:int ->
+      target
+      = "osdl_gpu_create_multisample_target_byte"
+        "osdl_gpu_create_multisample_target"
+
+    external target_size : target -> int * int
+      = "osdl_gpu_multisample_target_size"
+
+    external target_depth_format : target -> Depth.format option
+      = "osdl_gpu_multisample_target_depth_format"
+
+    external release_target : target -> unit
+      = "osdl_gpu_release_multisample_target"
+
+    external create_pipeline :
+      ?vertex_layout:vertex_layout ->
+      ?vertex_layouts:vertex_buffer_layout list ->
+      ?blend:Blend.t ->
+      ?color_write_mask:color_component list ->
+      target ->
+      vertex:vertex shader ->
+      fragment:fragment shader ->
+      primitive:primitive ->
+      Depth.pipeline_state option ->
+      graphics_pipeline
+      = "osdl_gpu_create_multisample_pipeline_byte"
+        "osdl_gpu_create_multisample_pipeline"
+
+    let create_graphics_pipeline ?vertex_layout ?vertex_layouts ?blend
+        ?color_write_mask ?test ?write target ~vertex ~fragment ~primitive =
+      let depth =
+        match (target_depth_format target, test, write) with
+        | Some format, _, _ -> Some (Depth.state ?test ?write format)
+        | None, None, None -> None
+        | None, _, _ -> invalid_arg "The multisample target has no depth buffer"
+      in
+      create_pipeline ?vertex_layout ?vertex_layouts ?blend ?color_write_mask
+        target ~vertex ~fragment ~primitive depth
+
+    external begin_render_pass :
+      ?clear_depth:float ->
+      command_buffer ->
+      target:target ->
+      resolve:texture ->
+      clear:Color.t ->
+      render_pass = "osdl_gpu_begin_multisample_render_pass"
+  end
 end
 
 type +'access texture

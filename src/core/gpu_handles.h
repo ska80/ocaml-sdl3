@@ -128,14 +128,17 @@ enum {
     GPU_PASS_HEIGHT,
     GPU_PASS_FIELDS,
     GPU_PASS_DEPTH_TARGET = GPU_PASS_FIELDS,
+    GPU_PASS_RESOLVE_TARGET,
+    GPU_PASS_SAMPLE_COUNT,
+    GPU_PASS_RESOLVE_FIELDS,
 };
 
-static inline value osdl_gpu_new_render_pass(value commands, bool with_depth) {
+static inline value osdl_gpu_new_render_pass(value commands, bool with_depth, bool with_resolve) {
     CAMLparam1(commands);
     CAMLlocal2(cell, pass);
 
-    /* Color-only passes keep the same size. */
-    mlsize_t fields = GPU_PASS_FIELDS + with_depth;
+    /* A single-sample pass has no resolve metadata. */
+    mlsize_t fields = with_resolve ? GPU_PASS_RESOLVE_FIELDS : GPU_PASS_FIELDS + with_depth;
     cell           = osdl_new_cell(commands, &osdl_handle_ops);
     pass            = caml_alloc_small(fields, 0);
     Field(pass, 0) = cell;
@@ -146,7 +149,17 @@ static inline value osdl_gpu_new_render_pass(value commands, bool with_depth) {
 }
 
 static inline value osdl_gpu_pass_depth_target(value pass) {
-    return Wosize_val(pass) > GPU_PASS_FIELDS ? Field(pass, GPU_PASS_DEPTH_TARGET) : Val_unit;
+    return Wosize_val(pass) > GPU_PASS_DEPTH_TARGET ? Field(pass, GPU_PASS_DEPTH_TARGET) : Val_unit;
+}
+
+static inline value osdl_gpu_pass_resolve_target(value pass) {
+    return Wosize_val(pass) > GPU_PASS_RESOLVE_TARGET ? Field(pass, GPU_PASS_RESOLVE_TARGET)
+                                                      : Val_unit;
+}
+
+static inline SDL_GPUSampleCount osdl_gpu_pass_samples(value pass) {
+    return Wosize_val(pass) > GPU_PASS_SAMPLE_COUNT ? Int_val(Field(pass, GPU_PASS_SAMPLE_COUNT))
+                                                    : SDL_GPU_SAMPLECOUNT_1;
 }
 
 #endif

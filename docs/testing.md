@@ -158,6 +158,10 @@ also check loading stored depth, disabling writes, and drawing an overlay with t
 tests reject targets with the wrong size or device. They also reject release during a pass.  A
 window test replaces a target that does not match the acquired image size.
 
+The multisample tests read back partially covered pixels along a resolved triangle edge. They also
+resolve overlapping triangles with depth and reject incompatible pipelines or resolve textures.
+These tests need a supported sample count. The depth case also needs a matching depth format.
+
 Mipmap tests also read back generated levels without shaders. They check that generation keeps level
 zero unchanged, filters sRGB colors, and replaces the smaller levels after a partial upload.  They
 reject unsupported texture shapes and generation during a pass.
