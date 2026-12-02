@@ -1135,10 +1135,10 @@ module Gpu : sig
       the extra clip. Neither setting affects the pass's clear operation. *)
 
   val bind_graphics_pipeline : render_pass -> graphics_pipeline -> unit
-  (** Bind a live pipeline that matches the pass's device, color format, sample
-      count, and depth target, if present. Bind the vertex buffer and sampler
-      slots that the pipeline needs after each call. Uniform data stays in the
-      command buffer. *)
+  (** Bind a live pipeline that matches the pass's device, ordered color
+      formats, sample count, and depth target, if present. Bind the vertex
+      buffer and sampler slots that the pipeline needs after each call. Uniform
+      data stays in the command buffer. *)
 
   val bind_samplers :
     ?first_slot:int ->
@@ -1149,8 +1149,8 @@ module Gpu : sig
   (** Bind texture and sampler pairs to consecutive slots of the current
       pipeline's shader. [first_slot] defaults to zero. The range must fit the
       sampler count for that stage. The resources must belong to the pass's
-      device. The textures must support sampling and cannot be the active color
-      target or its resolve texture. An empty array does nothing. *)
+      device. The textures must support sampling and cannot be an active color
+      target or resolve destination. An empty array does nothing. *)
 
   val bind_vertex_buffer :
     ?slot:int -> ?offset:int -> render_pass -> vertex buffer -> unit
@@ -1641,6 +1641,91 @@ module Gpu : sig
       (** Like {!Gpu.Multisample.begin_swapchain_render_pass}, with the same
           depth and stencil clears as [begin_render_pass]. *)
     end
+  end
+
+  module Color_targets : sig
+    (** Draw to up to four textures in one single-sample pass. The order of
+        the targets matches the fragment shader's output locations. *)
+
+    type output
+
+    type target
+
+    type depth_state
+
+    type depth_target
+
+    val output :
+      ?blend:Blend.t ->
+      ?color_write_mask:color_component list ->
+      texture_format ->
+      output
+    (** Configure the format, blending, and writable channels for one shader
+        output. Without options, draws replace all channels. *)
+
+    val target :
+      ?mip_level:int ->
+      ?store:store_op ->
+      ?cycle:bool ->
+      texture ->
+      load:load_op ->
+      target
+    (** Select a color texture and level. Level zero and [Store] are the
+        defaults. Cycling is off by default. To cycle, use a one-level texture
+        and a load operation other than [Load]. *)
+
+    val depth_state :
+      ?test:Depth.test -> ?write:bool -> Depth.format -> depth_state
+    (** Configure depth testing and writes, as in
+        {!Depth.create_graphics_pipeline}. *)
+
+    val stencil_state :
+      ?depth_test:Depth.test ->
+      ?depth_write:bool ->
+      ?stencil:Stencil.state ->
+      Stencil.format ->
+      depth_state
+    (** Configure a combined depth and stencil target, as in
+        {!Stencil.create_graphics_pipeline}. *)
+
+    val depth_target :
+      ?load:Depth.load -> ?store:store_op -> Depth.target -> depth_target
+    (** Attach a depth target. Clear it to [1.] and discard it by default. *)
+
+    val stencil_target :
+      ?depth_load:Depth.load ->
+      ?depth_store:store_op ->
+      ?stencil_load:Stencil.load ->
+      ?stencil_store:store_op ->
+      Stencil.target ->
+      depth_target
+    (** Attach a combined depth and stencil target. By default clear depth to
+        [1.] and stencil to [0], then discard both. *)
+
+    val create_graphics_pipeline :
+      ?vertex_layout:vertex_layout ->
+      ?vertex_layouts:vertex_buffer_layout list ->
+      ?depth:depth_state ->
+      device ->
+      outputs:output list ->
+      vertex:vertex shader ->
+      fragment:fragment shader ->
+      primitive:primitive ->
+      graphics_pipeline
+    (** Create a pipeline for one to four outputs in location order. The shaders
+        must belong to the device. Without [depth], the pipeline needs a pass
+        with no depth or stencil target. *)
+
+    val begin_render_pass :
+      ?depth:depth_target ->
+      command_buffer ->
+      targets:target list ->
+      render_pass
+    (** Start a pass with one to four distinct color textures from the command
+        buffer's device. All selected levels and any depth or stencil target
+        must have the same size. End the pass before releasing its targets or
+        sampling any of its color textures. The bound pipeline must match the
+        number, order, and formats of the targets. *)
   end
 end
 

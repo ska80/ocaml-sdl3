@@ -1811,6 +1811,225 @@ let multisample_stencil_window device claim =
                 draw_depth buffer pass pipeline
                   (uniform_coordinates 0.25 1. 0. 0.)))
 
+let color_target_clears device =
+  let open Gpu in
+  let with_texture f =
+    using release_texture
+      (create_texture device ~format:Rgba8_unorm ~usage:Color_target ~w:2 ~h:2)
+      f
+  in
+  let@ a = with_texture in
+  let@ b = with_texture in
+  let@ c = with_texture in
+  let@ d = with_texture in
+  let a_color = Color.rgb 15 23 39 in
+  let colors =
+    [
+      (a, a_color);
+      (b, Color.rgb 72 8 23);
+      (c, Color.rgb 51 75 93);
+      (d, Color.rgb 32 64 96);
+    ]
+  in
+  let targets =
+    List.map (fun (tex, c) -> Color_targets.target tex ~load:(Clear c)) colors
+  in
+  submit_gpu device (fun commands ->
+      let start targets = Color_targets.begin_render_pass commands ~targets in
+      invalid (fun () -> start []);
+      invalid (fun () -> start (List.hd targets :: targets));
+      invalid (fun () -> start [ List.hd targets; List.hd targets ]);
+      using end_render_pass (start targets) (fun pass ->
+          Gc.full_major ();
+          check (render_pass_size pass = (2, 2)) "Four color target size";
+          List.iter
+            (fun (tex, _) -> invalid (fun () -> release_texture tex))
+            colors));
+  List.iter
+    (fun (tex, c) ->
+      check
+        (color_target_matches device tex c ~tolerance:0)
+        "Independent color clear")
+    colors;
+  let replacement = Color.rgb 41 57 89 in
+  submit_gpu device (fun commands ->
+      let targets =
+        Color_targets.
+          [
+            target a ~load:Load; target ~cycle:true b ~load:(Clear replacement);
+          ]
+      in
+      using end_render_pass (Color_targets.begin_render_pass commands ~targets)
+        (fun _ -> ()));
+  check
+    (color_target_matches device a a_color ~tolerance:0)
+    "Keep the first color target";
+  check
+    (color_target_matches device b replacement ~tolerance:0)
+    "Cycle and clear the second color target"
+
+let color_target_rendering device =
+  let open Gpu in
+  let module Targets = Color_targets in
+  let black = Color.rgb 0 0 0 and red = Color.rgb 255 0 0 in
+  let blue = Color.rgb 0 0 255 in
+  let@ a =
+    using release_texture
+      (create_texture device ~format:Rgba8_unorm ~usage:Sampled_color_target
+         ~w:2 ~h:2)
+  in
+  let@ b =
+    using release_texture
+      (create_texture device ~format:Bgra8_unorm ~usage:Sampled_color_target
+         ~mip_levels:2 ~w:4 ~h:4)
+  in
+  let outputs = Targets.[ output Rgba8_unorm; output Bgra8_unorm ] in
+  let run ?depth ?(color = black) record =
+    submit_gpu device (fun commands ->
+        let targets =
+          Targets.
+            [
+              target a ~load:(Clear black);
+              target ~mip_level:1 b ~load:(Clear color);
+            ]
+        in
+        using end_render_pass
+          (Targets.begin_render_pass ?depth commands ~targets)
+          (record commands))
+  in
+  let both_targets ?(tolerance = 0) ca cb message =
+    check (color_target_matches device a ca ~tolerance) message;
+    check
+      (image_matches device ~mip_level:1 ~tolerance b (fun _ _ -> cb))
+      message
+  in
+  let@ vertex = using release_shader (depth_vertex device) in
+  let@ fragment =
+    using release_shader
+      (create_shader device ~stage:Fragment ~format:Spirv
+         (shader_code "outputs.frag.spv"))
+  in
+  let pipeline ?depth outputs =
+    Targets.create_graphics_pipeline ?depth device ~outputs ~vertex ~fragment
+      ~primitive:Triangle_list
+  in
+  invalid (fun () -> pipeline []);
+  invalid (fun () ->
+      pipeline (List.init 5 (fun _ -> Targets.output Rgba8_unorm)));
+  let@ reversed =
+    using release_graphics_pipeline (pipeline (List.rev outputs))
+  in
+  let@ single_fragment = using release_shader (depth_fragment device) in
+  let@ single =
+    using release_graphics_pipeline
+      (create_graphics_pipeline device ~format:Rgba8_unorm ~vertex
+         ~fragment:single_fragment ~primitive:Triangle_list)
+  in
+  let@ blend =
+    using release_graphics_pipeline
+      (pipeline
+         Targets.
+           [
+             output Rgba8_unorm;
+             output ~blend:Blend.additive ~color_write_mask:[ Blue ] Bgra8_unorm;
+           ])
+  in
+  submit_gpu device (fun commands ->
+      invalid (fun () ->
+          Targets.begin_render_pass commands
+            ~targets:
+              Targets.
+                [ target a ~load:(Clear black); target b ~load:(Clear black) ]);
+      invalid (fun () ->
+          Targets.begin_render_pass commands
+            ~targets:
+              Targets.
+                [
+                  target a ~load:(Clear black);
+                  target ~mip_level:1 ~cycle:true b ~load:Dont_care;
+                ]));
+  run ~color:(Color.rgb 17 23 64) (fun commands pass ->
+      check
+        (render_pass_size pass = (2, 2))
+        "Color targets use the selected mip size";
+      invalid (fun () -> bind_graphics_pipeline pass reversed);
+      invalid (fun () -> bind_graphics_pipeline pass single);
+      draw_depth commands pass blend (uniform_coordinates 0.25 0.5 0. 0.));
+  both_targets ~tolerance:1 (Color.rgb 128 0 0) (Color.rgb 17 23 192)
+    "Outputs have independent formats, blending, and write masks";
+  let@ sample_vertex =
+    using release_shader
+      (create_shader device ~stage:Vertex ~format:Spirv ~samplers:1
+         ~uniform_buffers:1
+         (shader_code "resources.vert.spv"))
+  in
+  let@ sample_fragment =
+    using release_shader
+      (create_shader device ~stage:Fragment ~format:Spirv ~samplers:2
+         ~uniform_buffers:1
+         (shader_code "resources.frag.spv"))
+  in
+  let@ sampler =
+    using release_sampler (create_sampler device ~filter:Nearest)
+  in
+  let@ sampling =
+    using release_graphics_pipeline
+      (Targets.create_graphics_pipeline device ~outputs ~vertex:sample_vertex
+         ~fragment:sample_fragment ~primitive:Triangle_list)
+  in
+  run (fun _ pass ->
+      bind_graphics_pipeline pass sampling;
+      List.iter
+        (fun texture ->
+          invalid (fun () ->
+              bind_samplers pass ~stage:Vertex [| (texture, sampler) |]))
+        [ a; b ]);
+  let depth_format = Depth.D16_unorm in
+  let@ depth =
+    using Depth.release_target
+      (Depth.create_target device ~format:depth_format ~w:2 ~h:2)
+  in
+  let@ solid =
+    using release_graphics_pipeline
+      (pipeline ~depth:(Targets.depth_state depth_format) outputs)
+  in
+  let near = uniform_coordinates 0.25 1. 0. 0. in
+  let far = uniform_coordinates 0.75 0. 0. 1. in
+  List.iter
+    (fun (first, second) ->
+      run ~depth:(Targets.depth_target depth) (fun commands pass ->
+          invalid (fun () -> Depth.release_target depth);
+          invalid (fun () -> bind_graphics_pipeline pass blend);
+          draw_depth commands pass solid first;
+          draw_depth commands pass solid second);
+      both_targets red blue "Depth ordering applies to both outputs")
+    [ (near, far); (far, near) ];
+  let format = stencil_format device in
+  let@ stencil =
+    using Stencil.release_target
+      (Stencil.create_target device ~format ~w:2 ~h:2)
+  in
+  let test = Stencil.state ~write_mask:0 (Stencil.face Equal) in
+  let@ masked =
+    using release_graphics_pipeline
+      (pipeline ~depth:(Targets.stencil_state ~stencil:test format) outputs)
+  in
+  run ~depth:(Targets.stencil_target ~stencil_load:(Clear 7) stencil)
+    (fun commands pass ->
+      Stencil.set_reference pass 7;
+      draw_depth commands pass masked near;
+      Stencil.set_reference pass 3;
+      draw_depth commands pass masked far);
+  both_targets red blue "The stencil test masks both outputs";
+  submit_gpu device (fun commands ->
+      using end_render_pass
+        (Targets.begin_render_pass commands
+           ~targets:[ Targets.target a ~load:(Clear black) ])
+        (fun pass -> draw_depth commands pass single near));
+  check
+    (color_target_matches device a red ~tolerance:0)
+    "A one-target pass accepts the original single-target pipeline"
+
 let upload_resource_textures device commands a b index =
   let open Gpu in
   let pixels reds =
@@ -2993,6 +3212,7 @@ let () =
           srgb_mipmaps device;
           texture_copies device;
           depth_targets device context;
+          color_target_clears device;
           if List.mem Gpu.Spirv (Gpu.shader_formats device) then (
             shader_checks device;
             offscreen_rendering device;
@@ -3000,6 +3220,7 @@ let () =
             stencil_rendering device;
             multisampling device context;
             multisample_stencil_rendering device;
+            color_target_rendering device;
             offscreen_sampling device;
             sample_generated_mips device;
             sampler_modes device;

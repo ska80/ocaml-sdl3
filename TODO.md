@@ -10,13 +10,14 @@ SDL3_mixer 3.2.6, and SDL3_ttf 3.2.2.
 | 1 | Windows and macOS testing | Platform compatibility |
 | 2 | [Comprehensive performance benchmarks](docs/benchmarks.md) | Establish practical rendering limits |
 | 3 | Extended worker-domain image decoding | Background asset loading |
-| 4 | Multiple color attachments | Advanced lighting techniques |
-| 5 | Compute shaders and storage buffers | GPU particle simulation and other advanced workloads |
+| 4 | Compute shaders and storage buffers | GPU particle simulation and other advanced workloads |
 
 The GPU API supports [optional depth testing and writes](docs/gpu.md#draw-with-depth) for window and
 texture passes. Both single-sample and multisample passes can [mask draws with
 stencil](docs/gpu.md#mask-draws-with-stencil). Multisample passes can [resolve
-color](docs/gpu.md#smooth-triangle-edges) into a texture or directly into a window image.
+color](docs/gpu.md#smooth-triangle-edges) into a texture or directly into a window image. Offscreen
+single-sample passes can [write several color textures](docs/gpu.md#draw-to-several-color-targets)
+at once.
 
 ## SDL core compatibility follow-ups
 

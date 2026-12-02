@@ -1178,6 +1178,72 @@ module Gpu = struct
           "osdl_gpu_begin_multisample_stencil_swapchain_render_pass"
     end
   end
+
+  module Color_targets = struct
+    type output = {
+      format : texture_format;
+      blend : Blend.t option;
+      color_write_mask : color_component list option;
+    }
+
+    type target = {
+      texture : texture;
+      mip_level : int;
+      load : load_op;
+      store : store_op;
+      cycle : bool;
+    }
+
+    type depth_state =
+      | Depth_state of Depth.pipeline_state
+      | Stencil_state of Stencil.pipeline_state
+
+    type depth_target =
+      | Depth_target of Depth.attachment
+      | Stencil_target of Stencil.attachment
+
+    let output ?blend ?color_write_mask format =
+      { format; blend; color_write_mask }
+
+    let target ?(mip_level = 0) ?(store = Store) ?(cycle = false) texture ~load
+        =
+      { texture; mip_level; load; store; cycle }
+
+    let depth_state ?test ?write format =
+      Depth_state (Depth.state ?test ?write format)
+
+    let stencil_state ?depth_test ?depth_write ?stencil format =
+      Stencil_state
+        (Stencil.pipeline_state ?depth_test ?depth_write ?stencil format)
+
+    let depth_target ?(load = Depth.Clear 1.) ?(store = Discard) target =
+      Depth_target { Depth.target; load; store }
+
+    let stencil_target ?(depth_load = Depth.Clear 1.) ?(depth_store = Discard)
+        ?(stencil_load = Stencil.Clear 0) ?(stencil_store = Discard) target =
+      Stencil_target
+        (Stencil.attachment target depth_load depth_store stencil_load
+           stencil_store)
+
+    external create_graphics_pipeline :
+      ?vertex_layout:vertex_layout ->
+      ?vertex_layouts:vertex_buffer_layout list ->
+      ?depth:depth_state ->
+      device ->
+      outputs:output list ->
+      vertex:vertex shader ->
+      fragment:fragment shader ->
+      primitive:primitive ->
+      graphics_pipeline
+      = "osdl_gpu_create_color_targets_pipeline_byte"
+        "osdl_gpu_create_color_targets_pipeline"
+
+    external begin_render_pass :
+      ?depth:depth_target ->
+      command_buffer ->
+      targets:target list ->
+      render_pass = "osdl_gpu_begin_color_targets_pass"
+  end
 end
 
 type +'access texture

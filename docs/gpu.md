@@ -200,6 +200,46 @@ as both target and sampler in one pass. To display the result, sample the textur
 pass. You can record both passes in one command buffer and submit them together. The binding allows
 one open render pass per device.
 
+## Draw to several color targets
+
+A color attachment is a texture that receives one output from the fragment shader. Use
+`Gpu.Color_targets` to write up to four attachments in one offscreen pass. Each output can store
+something different, such as surface color and surface direction for a later lighting pass.
+
+List the formats and textures in shader location order. For SPIR-V, declare the outputs with
+`layout(location = 0)`, `layout(location = 1)`, and so on. The first texture receives location 0.
+Give each output its own `~blend` or `~color_write_mask` if it needs different settings.
+
+```ocaml
+let two_output_pipeline device ~vertex ~fragment =
+  let open Sdl3.Gpu in
+  Color_targets.create_graphics_pipeline device ~vertex ~fragment
+    ~outputs:Color_targets.[ output Rgba8_unorm; output Rgba16_float ]
+    ~primitive:Triangle_list
+
+let draw_to_two_textures commands ~first ~second ~pipeline draw =
+  let open Sdl3.Gpu in
+  let load = Clear (Sdl3.Color.rgb 0 0 0) in
+  let pass =
+    Color_targets.begin_render_pass commands
+      ~targets:Color_targets.[ target first ~load; target second ~load ]
+  in
+  Fun.protect
+    ~finally:(fun () -> end_render_pass pass)
+    (fun () ->
+      bind_graphics_pipeline pass pipeline;
+      draw pass)
+```
+
+Create distinct textures with `Color_target` or `Sampled_color_target` usage. The selected levels
+must have the same size. Set each target's load and store options separately. End the pass before
+releasing any target or sampling it, even at another level.
+
+If you need depth, pass `Color_targets.depth_state` when you make the pipeline and
+`Color_targets.depth_target` when you start the pass. Use `stencil_state` and `stencil_target` for a
+combined depth and stencil target. Its size must match the color levels. These passes are
+single-sample and draw to textures only. To display an output, sample it in a later window pass.
+
 ## Draw with depth
 
 A depth target stores one depth value for each pixel. A depth test compares a new value to the

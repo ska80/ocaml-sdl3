@@ -153,6 +153,11 @@ reject attempts to sample the current target or to use a pipeline with a differe
 check separate vertex and instance buffers and per-axis sampler addressing. They sample between
 generated mip levels to check filtering during zoom-out.
 
+Multiple color target tests clear four textures in one pass. They also check distinct shader
+outputs, blending, write masks, and matching mip sizes. The tests reject duplicate targets,
+pipelines with the wrong format order, and attempts to sample any active color target. They verify
+that depth and stencil tests affect both outputs.
+
 The depth tests draw overlapping triangles in both orders and check that the nearer one wins.  They
 also check loading stored depth, disabling writes, and drawing an overlay with the test off.  The
 tests reject targets with the wrong size or device. They also reject release during a pass.  A
