@@ -962,6 +962,53 @@ static void osdl_check_surface_scale_size(int width, int height) {
         caml_invalid_argument("Scaled surface dimensions cannot exceed 32767 pixels");
 }
 
+static void osdl_surface_blit_scaled_index8(SDL_Surface* src, const SDL_Rect* from,
+                                            SDL_Surface* dst, const SDL_Rect* to) {
+    /* SDL 3.4.22's slow scaled blit compares RGB bits. Index8 has no RGB bits,
+     * so every pixel matches the key. Stretch the raw indices and blit only
+     * runs that do not contain the key, even if two entries share a color. */
+    Uint32        key;
+    SDL_BlendMode blend;
+    Uint8         r, g, b, a;
+    osdl_check(SDL_GetSurfaceColorKey(src, &key), "SDL_GetSurfaceColorKey");
+    osdl_check(SDL_GetSurfaceBlendMode(src, &blend), "SDL_GetSurfaceBlendMode");
+    osdl_check(SDL_GetSurfaceColorMod(src, &r, &g, &b), "SDL_GetSurfaceColorMod");
+    osdl_check(SDL_GetSurfaceAlphaMod(src, &a), "SDL_GetSurfaceAlphaMod");
+
+    SDL_Surface* scaled = SDL_CreateSurface(to->w, to->h, SDL_PIXELFORMAT_INDEX8);
+    if (!scaled) osdl_fail("SDL_CreateSurface");
+    if (!SDL_SetSurfacePalette(scaled, SDL_GetSurfacePalette(src)))
+        osdl_surface_fail_and_destroy(scaled, "SDL_SetSurfacePalette");
+    if (!SDL_SetSurfaceColorspace(scaled, SDL_GetSurfaceColorspace(src)))
+        osdl_surface_fail_and_destroy(scaled, "SDL_SetSurfaceColorspace");
+    if (!SDL_SetSurfaceBlendMode(scaled, blend))
+        osdl_surface_fail_and_destroy(scaled, "SDL_SetSurfaceBlendMode");
+    if (!SDL_SetSurfaceColorMod(scaled, r, g, b))
+        osdl_surface_fail_and_destroy(scaled, "SDL_SetSurfaceColorMod");
+    if (!SDL_SetSurfaceAlphaMod(scaled, a))
+        osdl_surface_fail_and_destroy(scaled, "SDL_SetSurfaceAlphaMod");
+    if (!SDL_StretchSurface(src, from, scaled, NULL, SDL_SCALEMODE_NEAREST))
+        osdl_surface_fail_and_destroy(scaled, "SDL_StretchSurface");
+
+    for (int y = 0; y < to->h; ++y) {
+        const Uint8* row = (const Uint8*)scaled->pixels + (size_t)y * scaled->pitch;
+        for (int x = 0; x < to->w;) {
+            if (row[x] == key) {
+                ++x;
+                continue;
+            }
+            int start = x++;
+            while (x < to->w && row[x] != key)
+                ++x;
+            SDL_Rect run = {start, y, x - start, 1};
+            SDL_Rect out = {to->x + start, to->y + y, 0, 0};
+            if (!SDL_BlitSurface(scaled, &run, dst, &out))
+                osdl_surface_fail_and_destroy(scaled, "SDL_BlitSurface");
+        }
+    }
+    SDL_DestroySurface(scaled);
+}
+
 CAMLprim value osdl_surface_blit_scaled(value src, value dst, value scale_mode, value source,
                                         value target) {
     SDL_Surface* s = osdl_surface_for_blit(source);
@@ -996,6 +1043,10 @@ CAMLprim value osdl_surface_blit_scaled(value src, value dst, value scale_mode, 
         if (clipped && (keyed || SDL_MUSTLOCK(s)))
             caml_invalid_argument(
                 "Scale the source separately before a clipped blit with a color key or RLE");
+        if (keyed && s->format == SDL_PIXELFORMAT_INDEX8) {
+            osdl_surface_blit_scaled_index8(s, &from, d, &to);
+            return Val_unit;
+        }
     }
 
     osdl_check(

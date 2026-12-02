@@ -36,7 +36,8 @@ and exclusive fullscreen.
 
 Run `dune runtest --force test/surface` to test image copies, transforms, and palette swaps. The
 native and bytecode tests also check pixel row copies, lock cleanup, and upload of an atlas made
-from indexed sprites. They need no window or add-on.
+from indexed sprites. A scaled indexed copy must skip only the key index, even if another index has
+the same color. The tests need no window or add-on.
 
 Run `dune runtest --force test/image_data` to test BMP loads on worker domains. The tests compare
 pixels from files and memory buffers. They test a shutdown attempt during a load, cleanup after a

@@ -1,6 +1,6 @@
 # Remaining work
 
-The Linux suite passed with the libraries installed in `/usr/local`: SDL 3.4.20, SDL3_image 3.4.8,
+The Linux suite passed with the libraries installed in `/usr/local`: SDL 3.4.22, SDL3_image 3.4.8,
 SDL3_mixer 3.2.6, and SDL3_ttf 3.2.2.
 
 ## Roadmap
@@ -17,8 +17,12 @@ SDL3_mixer 3.2.6, and SDL3_ttf 3.2.2.
 
 ## SDL core compatibility follow-ups
 
-- [ ] Recheck worker PNG loads after SDL fixes shared decoder state. SDL 3.4.20 disables
-      thread-local error storage in [`SDL_stb.c`](https://github.com/libsdl-org/SDL/blob/release-3.4.20/src/video/SDL_stb.c).
+- [ ] Recheck scaled `Index8` blits with a color key after SDL fixes the comparison. SDL 3.4.22
+      compares RGB bits in the scaled copy, so every index matches the key. The binding scales the
+      indices first and copies only pixels whose indices do not match the key.
+- [ ] Recheck worker PNG loads after SDL fixes shared decoder state. SDL 3.4.22 disables
+      thread-local error storage in
+      [`SDL_stb.c`](https://github.com/libsdl-org/SDL/blob/release-3.4.22/src/video/SDL_stb.c).
       SDL_image can use the same decoder. Review other SDL_image codecs separately before allowing
       calls from workers. Do not change the thread rules for existing handles.
 - [ ] Recheck render passes and blits on the smallest levels of rectangular GPU textures after an

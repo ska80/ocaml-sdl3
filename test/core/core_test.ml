@@ -1673,7 +1673,7 @@ let () =
     "Base path before SDL init";
   pref_paths ();
   let { major; minor; patch } = version () in
-  check ((major, minor, patch) >= (3, 4, 20)) "Minimum SDL version";
+  check ((major, minor, patch) >= (3, 4, 22)) "Minimum SDL version";
   check (List.mem "software" (Renderer.drivers ())) "Render drivers before init";
   let start = Timer.ticks_ns () in
   Timer.delay_ns 1_000_000L;

@@ -1,4 +1,4 @@
-(** A thin binding for SDL 3.4.20 or later. Load this module on the main thread.
+(** A thin binding for SDL 3.4.22 or later. Load this module on the main thread.
     Except where noted, call the binding on that thread, including all cleanup
     calls. *)
 

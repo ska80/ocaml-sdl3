@@ -399,6 +399,47 @@ let palettes_and_atlas context =
   expect_pixel output 6 0 blue;
   expect_pixel output 9 0 white
 
+let scale_keyed_indices context =
+  let green_half = Color.rgba 0 255 0 128 in
+  let@ palette =
+    using Palette.destroy
+      (Palette.create context [| black; red; red; green_half |])
+  in
+  let@ source = with_surface ~format:Index8 context ~w:5 ~h:2 in
+  let@ target = with_surface context ~w:8 ~h:4 in
+  Surface.set_palette source palette;
+  Surface.with_lock source (fun view ->
+      for x = 1 to 3 do
+        Locked.set_index view ~x ~y:1 x
+      done);
+  Surface.set_color_key source (Some (Index 2));
+  let draw mode =
+    Surface.set_blend_mode source mode;
+    Surface.fill target blue;
+    Surface.blit_scaled ~src:(area 1 1 3 1) ~dst:(area 1 1 6 2) source target;
+    for y = 1 to 2 do
+      expect_pixel target 0 y blue;
+      expect_pixel target 1 y red;
+      expect_pixel target 2 y red;
+      expect_pixel target 3 y blue;
+      expect_pixel target 4 y blue;
+      expect_pixel target 7 y blue
+    done;
+    expect_pixel target 1 0 blue;
+    expect_pixel target 1 3 blue
+  in
+  draw None;
+  expect_pixel target 5 1 green_half;
+  expect_pixel target 6 2 green_half;
+  draw Blend;
+  let mixed = Surface.read_pixel target ~x:5 ~y:1 in
+  check
+    (mixed.r = 0
+    && abs (mixed.g - 128) <= 2
+    && abs (mixed.b - 127) <= 2
+    && mixed.a = 255)
+    "Scaled indexed copy still blends palette alpha"
+
 let scale_indices context =
   let@ palette =
     using Palette.destroy (Palette.create context [| black; red; red; blue |])
@@ -480,6 +521,7 @@ let () =
       locked_rows context;
       locks context;
       palettes_and_atlas context;
+      scale_keyed_indices context;
       scale_indices context;
       small_palette context;
       let@ _ = using Palette.destroy (Palette.create context [||]) in

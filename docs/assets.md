@@ -72,7 +72,7 @@ exception. `Sdl3.quit` refuses to close a context during a load. If it refuses, 
 call it again. Destroy each uploaded texture on the main thread before destroying its renderer.
 
 Only the new BMP loaders support this workflow. The existing `Surface`, `Io`, and SDL_image loaders
-still require the main thread. In SDL 3.4.20, the PNG decoder shares error state across threads. Do
+still require the main thread. In SDL 3.4.22, the PNG decoder shares error state across threads. Do
 not use the BMP API for PNG files.
 
 ## Compose images in memory
@@ -89,6 +89,11 @@ A color key marks one pixel value as transparent. Use `Surface.set_color_key` to
 surface with an alpha channel, set the blend mode to `Blend_mode.None` to blit with the key instead
 of alpha. If you scale a keyed sprite with linear filtering or clip a scaled copy, convert the
 source to `Rgba32` first. The conversion puts transparency in the alpha channel.
+
+When a nearest scaled blit copies a keyed `Index8` source, it skips the key index. Another index
+with the same color still draws. The binding uses a temporary surface for this copy because SDL
+3.4.22 can otherwise skip every pixel. To reuse a scaled sprite, call `Surface.scale` once, then use
+`Surface.blit` for each copy.
 
 `Surface.scale` and `Surface.convert` make new surfaces. Destroy each result separately.
 `Surface.flip` changes the original surface.
