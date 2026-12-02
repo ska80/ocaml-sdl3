@@ -431,6 +431,23 @@ static const SDL_GPUTextureFormat osdl_gpu_depth_formats[] = {
     SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
 };
 
+/* Gpu.Stencil.format constructor order. */
+static const SDL_GPUTextureFormat osdl_gpu_stencil_formats[] = {
+    SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT,
+    SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT,
+};
+
+static bool osdl_gpu_has_stencil(SDL_GPUTextureFormat format) {
+    return format == SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT ||
+           format == SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
+}
+
+static Uint8 osdl_gpu_stencil_byte(value number, const char* message) {
+    intnat n = Long_val(number);
+    if (n < 0 || n > 255) caml_invalid_argument(message);
+    return (Uint8)n;
+}
+
 static value osdl_gpu_texture_format_value(SDL_GPUTextureFormat format) {
     for (size_t i = 0; i < SDL_arraysize(osdl_gpu_texture_formats); ++i)
         if (osdl_gpu_texture_formats[i] == format) return Val_int(i);
@@ -538,6 +555,28 @@ CAMLprim value osdl_gpu_depth_target_format(value target) {
     for (size_t i = 0; i < SDL_arraysize(osdl_gpu_depth_formats); ++i)
         if (osdl_gpu_depth_formats[i] == format) return Val_int(i);
     osdl_raise_error("Unsupported SDL GPU depth format");
+}
+
+CAMLprim value osdl_gpu_supports_stencil_format(value device, value format) {
+    SDL_GPUDevice* d = osdl_live(device);
+    return Val_bool(SDL_GPUTextureSupportsFormat(d, osdl_gpu_stencil_formats[Int_val(format)],
+                                                 SDL_GPU_TEXTURETYPE_2D,
+                                                 SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET));
+}
+
+CAMLprim value osdl_gpu_create_stencil_target(value device, value format, value width,
+                                              value height) {
+    return osdl_gpu_create_image(device, width, height, 1,
+                                 osdl_gpu_stencil_formats[Int_val(format)],
+                                 SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+}
+
+CAMLprim value osdl_gpu_stencil_target_format(value target) {
+    osdl_gpu_live_texture(target);
+    SDL_GPUTextureFormat format = osdl_gpu_image_format(target);
+    for (size_t i = 0; i < SDL_arraysize(osdl_gpu_stencil_formats); ++i)
+        if (osdl_gpu_stencil_formats[i] == format) return Val_int(i);
+    osdl_raise_error("Unsupported SDL GPU stencil format");
 }
 
 static value osdl_gpu_mip_index(value level) {
@@ -960,29 +999,87 @@ static SDL_GPUColorTargetBlendState osdl_gpu_blend_state(value blend, value writ
     return state;
 }
 
-static SDL_GPUDepthStencilState osdl_gpu_depth_state(value config) {
-    /* Gpu.Depth.test constructor order. Disabled uses ALWAYS but disables the test. */
-    static const SDL_GPUCompareOp ops[] = {
-        SDL_GPU_COMPAREOP_ALWAYS,        SDL_GPU_COMPAREOP_NEVER,
-        SDL_GPU_COMPAREOP_LESS,          SDL_GPU_COMPAREOP_EQUAL,
-        SDL_GPU_COMPAREOP_LESS_OR_EQUAL, SDL_GPU_COMPAREOP_GREATER,
-        SDL_GPU_COMPAREOP_NOT_EQUAL,     SDL_GPU_COMPAREOP_GREATER_OR_EQUAL,
-        SDL_GPU_COMPAREOP_ALWAYS,
-    };
-    int  test  = Int_val(Field(config, 1));
-    bool write = Bool_val(Field(config, 2));
+/* Gpu.Stencil.comparison order. Gpu.Depth.test adds Disabled at the start. */
+static const SDL_GPUCompareOp osdl_gpu_comparisons[] = {
+    SDL_GPU_COMPAREOP_NEVER,
+    SDL_GPU_COMPAREOP_LESS,
+    SDL_GPU_COMPAREOP_EQUAL,
+    SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
+    SDL_GPU_COMPAREOP_GREATER,
+    SDL_GPU_COMPAREOP_NOT_EQUAL,
+    SDL_GPU_COMPAREOP_GREATER_OR_EQUAL,
+    SDL_GPU_COMPAREOP_ALWAYS,
+};
+
+static SDL_GPUDepthStencilState osdl_gpu_depth_state(int test, bool write) {
     if (!test && write) caml_invalid_argument("Depth writes require a depth test");
     return (SDL_GPUDepthStencilState){
-        .compare_op = ops[test], .enable_depth_test = test != 0, .enable_depth_write = write};
+        .compare_op         = test ? osdl_gpu_comparisons[test - 1] : SDL_GPU_COMPAREOP_ALWAYS,
+        .enable_depth_test  = test != 0,
+        .enable_depth_write = write,
+    };
+}
+
+typedef struct {
+    SDL_GPUTextureFormat     format;
+    SDL_GPUDepthStencilState state;
+} osdl_gpu_pipeline_depth;
+
+static osdl_gpu_pipeline_depth osdl_gpu_depth_pipeline_info(value config) {
+    /* Gpu.Depth.pipeline_state: format, test, write. */
+    return (osdl_gpu_pipeline_depth){
+        .format = osdl_gpu_depth_formats[Int_val(Field(config, 0))],
+        .state  = osdl_gpu_depth_state(Int_val(Field(config, 1)), Bool_val(Field(config, 2))),
+    };
+}
+
+static SDL_GPUStencilOpState osdl_gpu_stencil_face(value face) {
+    /* Gpu.Stencil.operation order; face fields: comparison, fail, depth_fail, pass. */
+    static const SDL_GPUStencilOp ops[] = {
+        SDL_GPU_STENCILOP_KEEP,
+        SDL_GPU_STENCILOP_ZERO,
+        SDL_GPU_STENCILOP_REPLACE,
+        SDL_GPU_STENCILOP_INCREMENT_AND_CLAMP,
+        SDL_GPU_STENCILOP_DECREMENT_AND_CLAMP,
+        SDL_GPU_STENCILOP_INVERT,
+        SDL_GPU_STENCILOP_INCREMENT_AND_WRAP,
+        SDL_GPU_STENCILOP_DECREMENT_AND_WRAP,
+    };
+    return (SDL_GPUStencilOpState){
+        .compare_op    = osdl_gpu_comparisons[Int_val(Field(face, 0))],
+        .fail_op       = ops[Int_val(Field(face, 1))],
+        .depth_fail_op = ops[Int_val(Field(face, 2))],
+        .pass_op       = ops[Int_val(Field(face, 3))],
+    };
+}
+
+static osdl_gpu_pipeline_depth osdl_gpu_stencil_pipeline_info(value config) {
+    /* Gpu.Stencil.pipeline_state: format, depth_test, depth_write, stencil. */
+    osdl_gpu_pipeline_depth info = {
+        .format = osdl_gpu_stencil_formats[Int_val(Field(config, 0))],
+        .state  = osdl_gpu_depth_state(Int_val(Field(config, 1)), Bool_val(Field(config, 2))),
+    };
+    value stencil = Field(config, 3);
+    if (Is_block(stencil)) {
+        /* Gpu.Stencil.state: front, back, compare_mask, write_mask. */
+        value state                    = Some_val(stencil);
+        info.state.enable_stencil_test = true;
+        info.state.front_stencil_state = osdl_gpu_stencil_face(Field(state, 0));
+        info.state.back_stencil_state  = osdl_gpu_stencil_face(Field(state, 1));
+        info.state.compare_mask        = (Uint8)Int_val(Field(state, 2));
+        info.state.write_mask          = (Uint8)Int_val(Field(state, 3));
+    }
+    return info;
 }
 
 /* An unspecified native format means that owner is a window claim. */
 static value osdl_gpu_create_pipeline(value layout, value layouts, value blend, value write_mask,
                                       value owner, value vertex, value fragment, value primitive,
-                                      SDL_GPUTextureFormat format, value depth_config,
-                                      SDL_GPUSampleCount samples) {
+                                      SDL_GPUTextureFormat           format,
+                                      const osdl_gpu_pipeline_depth* depth,
+                                      SDL_GPUSampleCount             samples) {
     CAMLparam5(layout, layouts, blend, write_mask, owner);
-    CAMLxparam4(vertex, fragment, primitive, depth_config);
+    CAMLxparam3(vertex, fragment, primitive);
     CAMLlocal4(device, cell, pipeline, strides);
 
     SDL_GPUVertexBufferDescription buffers[GPU_MAX_VERTEX_BUFFERS];
@@ -1042,11 +1139,10 @@ static value osdl_gpu_create_pipeline(value layout, value layouts, value blend, 
         .target_info        = {.color_target_descriptions = &target, .num_color_targets = 1},
     };
     SDL_GPUTextureFormat depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
-    if (depth_config != Val_unit) {
-        /* Gpu.Depth.pipeline_state: format, test, write. */
-        depth_format = osdl_gpu_depth_formats[Int_val(Field(depth_config, 0))];
+    if (depth) {
+        depth_format = depth->format;
         osdl_gpu_require_texture_format(d, depth_format, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
-        info.depth_stencil_state                  = osdl_gpu_depth_state(depth_config);
+        info.depth_stencil_state                  = depth->state;
         info.target_info.depth_stencil_format     = depth_format;
         info.target_info.has_depth_stencil_target = true;
     }
@@ -1059,7 +1155,7 @@ CAMLprim value osdl_gpu_create_graphics_pipeline(value layout, value layouts, va
                                                  value write_mask, value device, value format,
                                                  value vertex, value fragment, value primitive) {
     return osdl_gpu_create_pipeline(layout, layouts, blend, write_mask, device, vertex, fragment,
-                                    primitive, osdl_gpu_texture_formats[Int_val(format)], Val_unit,
+                                    primitive, osdl_gpu_texture_formats[Int_val(format)], NULL,
                                     SDL_GPU_SAMPLECOUNT_1);
 }
 
@@ -1073,7 +1169,7 @@ CAMLprim value osdl_gpu_create_swapchain_pipeline(value layout, value layouts, v
                                                   value write_mask, value claim, value vertex,
                                                   value fragment, value primitive) {
     return osdl_gpu_create_pipeline(layout, layouts, blend, write_mask, claim, vertex, fragment,
-                                    primitive, SDL_GPU_TEXTUREFORMAT_INVALID, Val_unit,
+                                    primitive, SDL_GPU_TEXTUREFORMAT_INVALID, NULL,
                                     SDL_GPU_SAMPLECOUNT_1);
 }
 
@@ -1083,15 +1179,19 @@ CAMLprim value osdl_gpu_create_swapchain_pipeline_byte(value* argv, int argc) {
                                               argv[6], argv[7]);
 }
 
+static SDL_GPUTextureFormat osdl_gpu_pipeline_color_format(value target) {
+    /* Gpu.Depth.pipeline_target: Offscreen of device * texture_format | Window of swapchain. */
+    return Tag_val(target) == 0 ? osdl_gpu_texture_formats[Int_val(Field(target, 1))]
+                                : SDL_GPU_TEXTUREFORMAT_INVALID;
+}
+
 CAMLprim value osdl_gpu_create_depth_pipeline(value layout, value layouts, value blend,
                                               value write_mask, value target, value vertex,
                                               value fragment, value primitive, value config) {
-    /* Gpu.Depth.pipeline_target: Offscreen of device * texture_format | Window of swapchain. */
-    SDL_GPUTextureFormat format = Tag_val(target) == 0
-                                    ? osdl_gpu_texture_formats[Int_val(Field(target, 1))]
-                                    : SDL_GPU_TEXTUREFORMAT_INVALID;
+    osdl_gpu_pipeline_depth depth = osdl_gpu_depth_pipeline_info(config);
     return osdl_gpu_create_pipeline(layout, layouts, blend, write_mask, Field(target, 0), vertex,
-                                    fragment, primitive, format, config, SDL_GPU_SAMPLECOUNT_1);
+                                    fragment, primitive, osdl_gpu_pipeline_color_format(target),
+                                    &depth, SDL_GPU_SAMPLECOUNT_1);
 }
 
 CAMLprim value osdl_gpu_create_depth_pipeline_byte(value* argv, int argc) {
@@ -1100,15 +1200,33 @@ CAMLprim value osdl_gpu_create_depth_pipeline_byte(value* argv, int argc) {
                                           argv[6], argv[7], argv[8]);
 }
 
+CAMLprim value osdl_gpu_create_stencil_pipeline(value layout, value layouts, value blend,
+                                                value write_mask, value target, value vertex,
+                                                value fragment, value primitive, value config) {
+    osdl_gpu_pipeline_depth depth = osdl_gpu_stencil_pipeline_info(config);
+    return osdl_gpu_create_pipeline(layout, layouts, blend, write_mask, Field(target, 0), vertex,
+                                    fragment, primitive, osdl_gpu_pipeline_color_format(target),
+                                    &depth, SDL_GPU_SAMPLECOUNT_1);
+}
+
+CAMLprim value osdl_gpu_create_stencil_pipeline_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_create_stencil_pipeline(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5],
+                                            argv[6], argv[7], argv[8]);
+}
+
 CAMLprim value osdl_gpu_create_multisample_pipeline(value layout, value layouts, value blend,
                                                     value write_mask, value target, value vertex,
                                                     value fragment, value primitive,
                                                     value depth_config) {
     value color = Field(target, GPU_MSAA_COLOR);
     osdl_gpu_live_texture(color);
+    osdl_gpu_pipeline_depth depth;
+    bool                    has_depth = Is_block(depth_config);
+    if (has_depth) depth = osdl_gpu_depth_pipeline_info(Some_val(depth_config));
     return osdl_gpu_create_pipeline(layout, layouts, blend, write_mask, osdl_parent(color), vertex,
                                     fragment, primitive, osdl_gpu_image_format(color),
-                                    Is_block(depth_config) ? Some_val(depth_config) : Val_unit,
+                                    has_depth ? &depth : NULL,
                                     Int_val(Field(target, GPU_MSAA_SAMPLES)));
 }
 
@@ -1718,7 +1836,7 @@ static float osdl_gpu_clear_depth(double clear) {
 static value osdl_gpu_depth_attachment(value device, value config,
                                        SDL_GPUDepthStencilTargetInfo* info) {
     if (config == Val_unit) return Val_unit;
-    /* Gpu.Depth.attachment: target, load, store. */
+    /* Depth.attachment and Stencil.attachment start with target, depth load, depth store. */
     value           target  = Field(config, 0);
     SDL_GPUTexture* texture = osdl_gpu_live_texture(target);
     if (osdl_parent(target) != device)
@@ -1737,6 +1855,20 @@ static value osdl_gpu_depth_attachment(value device, value config,
         info->load_op     = SDL_GPU_LOADOP_CLEAR;
     } else {
         info->load_op = Int_val(load) == 0 ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_DONT_CARE;
+    }
+    if (osdl_gpu_has_stencil(osdl_gpu_image_format(target))) {
+        /* Stencil.attachment adds the stencil load and store operations. */
+        load = Field(config, 3);
+        if (Is_block(load)) {
+            info->clear_stencil =
+                osdl_gpu_stencil_byte(Field(load, 0), "Clear stencil must be in [0, 255]");
+            info->stencil_load_op = SDL_GPU_LOADOP_CLEAR;
+        } else {
+            info->stencil_load_op =
+                Int_val(load) == 0 ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_DONT_CARE;
+        }
+        info->stencil_store_op =
+            Int_val(Field(config, 4)) == 0 ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
     }
     return target;
 }
@@ -1760,6 +1892,7 @@ static value osdl_gpu_publish_render_pass(value pass, SDL_GPURenderPass* ptr, va
     if (depth != Val_unit) {
         Store_field(pass, GPU_PASS_DEPTH_TARGET, depth);
         ++osdl_cell_val(depth)->children;
+        if (osdl_gpu_has_stencil(osdl_gpu_image_format(depth))) SDL_SetGPUStencilReference(ptr, 0);
     }
     value device = osdl_gpu_pass_device(pass);
     Store_field(device, GPU_DEVICE_RENDERING, Val_true);
@@ -2010,7 +2143,7 @@ static value osdl_gpu_begin_window_pass(value buffer, value claim, value color,
     CAMLlocal3(pass, result, depth);
 
     pass   = osdl_gpu_new_render_pass(buffer, depth_config != Val_unit, false);
-    /* Some and Gpu.Depth.Pass have the same representation. */
+    /* Some, Gpu.Depth.Pass and Gpu.Stencil.Pass have the same representation. */
     result = caml_alloc_some(pass);
 
     SDL_Window*                   window;
@@ -2022,7 +2155,7 @@ static value osdl_gpu_begin_window_pass(value buffer, value claim, value color,
 
     if (depth != Val_unit && !osdl_gpu_image_matches_size(depth, image.w, image.h)) {
         osdl_gpu_submit_clear_image(buffer, claim, commands, image.texture, color);
-        /* Gpu.Depth.Resize_depth has block tag 1. */
+        /* Gpu.Depth.Resize_depth and Gpu.Stencil.Resize_stencil have block tag 1. */
         CAMLreturn(caml_alloc_2(1, Val_long(image.w), Val_long(image.h)));
     }
     SDL_GPURenderPass* ptr = osdl_gpu_begin_clear_pass(commands, image.texture, color,
@@ -2114,6 +2247,16 @@ CAMLprim value osdl_gpu_set_scissor(value pass, value scissor) {
         native = osdl_gpu_rect(Some_val(scissor), (Uint32)width, (Uint32)height,
                                "The GPU scissor must have positive size and fit the target");
     SDL_SetGPUScissor(ptr, &native);
+    return Val_unit;
+}
+
+CAMLprim value osdl_gpu_set_stencil_reference(value pass, value reference) {
+    SDL_GPURenderPass* ptr   = osdl_live(pass);
+    value              depth = osdl_gpu_pass_depth_target(pass);
+    if (depth == Val_unit || !osdl_gpu_has_stencil(osdl_gpu_image_format(depth)))
+        caml_invalid_argument("The GPU render pass needs a stencil target");
+    SDL_SetGPUStencilReference(
+        ptr, osdl_gpu_stencil_byte(reference, "Stencil reference must be in [0, 255]"));
     return Val_unit;
 }
 

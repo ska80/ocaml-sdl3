@@ -158,6 +158,10 @@ also check loading stored depth, disabling writes, and drawing an overlay with t
 tests reject targets with the wrong size or device. They also reject release during a pass.  A
 window test replaces a target that does not match the acquired image size.
 
+The stencil tests check that masked writes leave color unchanged and that stored masks work in a
+later pass. They check the stencil operation on depth failure and load depth separately. A window
+test draws with stencil after replacing a target of the wrong size.
+
 The multisample tests read back partially covered pixels along a resolved triangle edge. They also
 resolve overlapping triangles with depth and reject incompatible pipelines or resolve textures.
 Window tests submit direct resolves, with and without depth. They replace targets with the wrong

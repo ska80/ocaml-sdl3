@@ -1447,6 +1447,192 @@ let multisample_window device context claim =
         (clear_and_present claim clear)
         "Claim reusable after multisample submission"
 
+let stencil_format device =
+  match
+    List.find_opt
+      (Gpu.Stencil.supports_format device)
+      Gpu.Stencil.[ D24_unorm_s8_uint; D32_float_s8_uint ]
+  with
+  | Some format -> format
+  | None -> failwith "No SDL GPU stencil format is available"
+
+let stencil_rendering device =
+  let open Gpu in
+  let format = Rgba8_unorm and stencil_format = stencil_format device in
+  let black = Color.rgb 0 0 0 and red = Color.rgb 255 0 0 in
+  let green = Color.rgb 0 255 0 in
+  let w = 4 and h = 2 in
+  List.iter
+    (fun mask ->
+      invalid (fun () -> Stencil.state ~compare_mask:mask (Stencil.face Equal));
+      invalid (fun () -> Stencil.state ~write_mask:mask (Stencil.face Always)))
+    [ -1; 256 ];
+  invalid (fun () ->
+      Stencil.create_target device ~format:stencil_format ~w:0 ~h);
+  let@ stencil =
+    using Stencil.release_target
+      (Stencil.create_target device ~format:stencil_format ~w ~h)
+  in
+  check (Stencil.target_format stencil = stencil_format) "Stencil target format";
+  check (Stencil.target_size stencil = (w, h)) "Stencil target size";
+  let@ color =
+    using release_texture
+      (create_texture device ~format ~usage:Color_target ~w ~h)
+  in
+  let@ vertex = using release_shader (depth_vertex device) in
+  let@ fragment = using release_shader (depth_fragment device) in
+  let pipeline ?color_write_mask ?depth_test ?depth_write ?stencil () =
+    Stencil.create_graphics_pipeline ?color_write_mask ?depth_test ?depth_write
+      ?stencil device ~format ~stencil_format ~vertex ~fragment
+      ~primitive:Triangle_list
+  in
+  invalid (fun () -> pipeline ~depth_write:true ());
+  let exact = Stencil.state ~write_mask:0 (Stencil.face Equal) in
+  let low =
+    Stencil.state ~compare_mask:0x0f ~write_mask:0 (Stencil.face Equal)
+  in
+  let mark =
+    Stencil.state ~write_mask:0x0f (Stencil.face ~pass:Replace Always)
+  in
+  let depth_fail =
+    Stencil.state (Stencil.face ~depth_fail:Increment_clamp Always)
+  in
+  let@ mask =
+    using release_graphics_pipeline
+      (pipeline ~color_write_mask:[] ~stencil:mark ())
+  in
+  let@ read = using release_graphics_pipeline (pipeline ~stencil:exact ()) in
+  let@ both =
+    using release_graphics_pipeline (pipeline ~depth_test:Less ~stencil:low ())
+  in
+  let@ solid = using release_graphics_pipeline (pipeline ~depth_test:Less ()) in
+  let@ increment =
+    using release_graphics_pipeline
+      (pipeline ~color_write_mask:[] ~depth_test:Less ~stencil:depth_fail ())
+  in
+  let start ?depth_load ?depth_store ?stencil_load ?stencil_store commands =
+    Stencil.begin_render_pass ?depth_load ?depth_store ?stencil_load
+      ?stencil_store commands ~target:color ~load:(Clear black) ~stencil
+  in
+  let run ?depth_load ?depth_store ?stencil_load ?stencil_store draw =
+    submit_gpu device (fun commands ->
+        let pass =
+          start ?depth_load ?depth_store ?stencil_load ?stencil_store commands
+        in
+        using end_render_pass pass (draw commands);
+        invalid (fun () -> Stencil.set_reference pass 0))
+  in
+  let expect color_value message =
+    check (color_target_matches device color color_value ~tolerance:0) message
+  in
+  let expect_mask message =
+    check
+      (image_matches device color (fun x _ -> if x < 2 then red else black))
+      message
+  in
+  let near = uniform_coordinates 0.25 1. 0. 0. in
+  let far = uniform_coordinates 0.75 0. 0. 1. in
+  let overlay = uniform_coordinates 0.75 0. 1. 0. in
+  submit_gpu device (fun commands ->
+      List.iter
+        (fun value ->
+          invalid (fun () -> start ~stencil_load:(Clear value) commands))
+        [ -1; 256 ];
+      with_color_pass commands ~target:color ~load:(Clear black) (fun pass ->
+          invalid (fun () -> Stencil.set_reference pass 1);
+          invalid (fun () -> bind_graphics_pipeline pass read)));
+  run ~stencil_load:(Clear 0xa0) ~stencil_store:Store (fun commands pass ->
+      Gc.full_major ();
+      invalid (fun () -> Stencil.release_target stencil);
+      invalid (fun () -> Stencil.set_reference pass (-1));
+      invalid (fun () -> Stencil.set_reference pass 256);
+      set_scissor pass (Some (rect 0 0 2 h));
+      Stencil.set_reference pass 0xb5;
+      draw_depth commands pass mask near);
+  expect black "Writing only stencil leaves color unchanged";
+  run ~stencil_load:Load ~stencil_store:Store (fun commands pass ->
+      Stencil.set_reference pass 0xa5;
+      draw_depth commands pass read near);
+  expect_mask "Stencil store, load, and masked replacement";
+  List.iter
+    (fun (first, second) ->
+      run ~depth_store:Store ~stencil_load:Load ~stencil_store:Store
+        (fun commands pass ->
+          Stencil.set_reference pass 0x35;
+          draw_depth commands pass both first;
+          draw_depth commands pass both second);
+      expect_mask "The stencil mask and nearest depth both apply")
+    [ (near, far); (far, near) ];
+  run ~depth_load:Load ~stencil_load:Load (fun commands pass ->
+      Stencil.set_reference pass 5;
+      draw_depth commands pass both far);
+  expect black "Stored depth and stencil load independently";
+  run (fun commands pass ->
+      draw_depth commands pass solid near;
+      draw_depth commands pass increment far;
+      Stencil.set_reference pass 1;
+      draw_depth commands pass read overlay);
+  expect green "Stencil operation on depth failure";
+  let reject = Stencil.state (Stencil.face ~fail:Replace Never) in
+  using release_graphics_pipeline (pipeline ~stencil:reject ()) (fun rejected ->
+      run (fun commands pass ->
+          Stencil.set_reference pass 9;
+          draw_depth commands pass rejected far;
+          draw_depth commands pass read overlay));
+  expect green "Stencil operation on stencil failure";
+  run (fun commands pass -> draw_depth commands pass read near);
+  expect red "A new pass starts with a zero stencil reference"
+
+let stencil_window device claim =
+  let open Gpu in
+  let clear = Color.rgb 0 0 0 and format = stencil_format device in
+  let with_target ~w ~h =
+    using Stencil.release_target (Stencil.create_target device ~format ~w ~h)
+  in
+  let commands f =
+    using cancel_command_buffer (acquire_command_buffer device) f
+  in
+  let w, h =
+    with_target ~w:1 ~h:1 (fun stencil ->
+        commands (fun buffer ->
+            match
+              Stencil.begin_swapchain_render_pass buffer claim ~clear ~stencil
+            with
+            | Resize_stencil (w, h) ->
+                invalid (fun () -> submit_command_buffer buffer);
+                check (w > 1 && h > 1) "Window stencil target size";
+                (w, h)
+            | No_image -> failwith "No image for the stencil window test"
+            | Pass pass ->
+                end_render_pass pass;
+                submit_command_buffer buffer;
+                failwith "An undersized stencil target was accepted"))
+  in
+  let@ stencil = with_target ~w ~h in
+  let@ buffer = commands in
+  match Stencil.begin_swapchain_render_pass buffer claim ~clear ~stencil with
+  | No_image -> failwith "No image for stencil drawing"
+  | Resize_stencil _ -> failwith "The replacement stencil target should fit"
+  | Pass pass ->
+      Fun.protect
+        ~finally:(fun () ->
+          end_render_pass pass;
+          using release_fence (submit_and_acquire_fence buffer) wait_fence)
+        (fun () ->
+          check (render_pass_size pass = (w, h)) "Stencil pass size";
+          Stencil.set_reference pass 7;
+          invalid (fun () -> Stencil.release_target stencil);
+          if List.mem Spirv (shader_formats device) then
+            let@ vertex = using release_shader (depth_vertex device) in
+            let@ fragment = using release_shader (depth_fragment device) in
+            let@ pipeline =
+              using release_graphics_pipeline
+                (Stencil.create_swapchain_pipeline claim ~stencil_format:format
+                   ~stencil:(Stencil.state (Stencil.face ~pass:Replace Always))
+                   ~vertex ~fragment ~primitive:Triangle_list)
+            in
+            draw_depth buffer pass pipeline (uniform_coordinates 0.25 1. 0. 0.))
+
 let upload_resource_textures device commands a b index =
   let open Gpu in
   let pixels reds =
@@ -2584,6 +2770,7 @@ let window device context =
           render_pass device claim;
           depth_window device claim;
           multisample_window device context claim;
+          stencil_window device claim;
           if List.mem Gpu.Spirv (Gpu.shader_formats device) then (
             triangle device context claim;
             mesh device claim;
@@ -2631,6 +2818,7 @@ let () =
             shader_checks device;
             offscreen_rendering device;
             depth_rendering device;
+            stencil_rendering device;
             multisampling device context;
             offscreen_sampling device;
             sample_generated_mips device;

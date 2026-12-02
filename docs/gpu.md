@@ -250,6 +250,52 @@ scene, create a pipeline with `~test:Disabled` and the same depth format. Draw i
 pass. This pipeline neither tests nor writes depth. Existing color-only passes and the 2D renderer
 do not need depth targets. A `Gpu.Depth.target` has one sample per pixel and cannot be sampled.
 
+## Mask draws with stencil
+
+A stencil buffer stores one byte per pixel. A stencil test compares that byte with a reference
+value. Use it to keep a later draw inside a shape, even if the shape is not a rectangle.
+
+Use `Gpu.Stencil.supports_format` to choose `D24_unorm_s8_uint` or `D32_float_s8_uint`. Create a
+`Gpu.Stencil.target` with the color target's size. Both formats also hold depth. Depth and stencil
+tests are off unless you enable them in the pipeline.
+
+Make two pipelines with `Gpu.Stencil.create_graphics_pipeline` or
+`Gpu.Stencil.create_swapchain_pipeline`. Use the same stencil format for both. Set
+`~stencil:write_mask` and `~color_write_mask:[]` on the first pipeline. It marks pixels without
+changing their color. Set `~stencil:test_mask` on the second pipeline. It draws only where the
+stored value matches the reference and leaves the mask unchanged.
+
+```ocaml
+let write_mask =
+  let open Sdl3.Gpu.Stencil in
+  state (face ~pass:Replace Always)
+
+let test_mask =
+  let open Sdl3.Gpu.Stencil in
+  state ~write_mask:0 (face Equal)
+
+let draw_masked pass ~writer ~reader draw_shape draw_content =
+  let open Sdl3.Gpu in
+  Stencil.set_reference pass 1;
+  bind_graphics_pipeline pass writer;
+  draw_shape pass;
+  bind_graphics_pipeline pass reader;
+  draw_content pass
+```
+
+Start the pass with `Gpu.Stencil.begin_render_pass` for a texture, or
+`Gpu.Stencil.begin_swapchain_render_pass` for a window. With the default clear, pixels outside the
+marked shape stay at zero. If the window call returns `Resize_stencil (w, h)`, it clears the image
+and submits the buffer. Make a target of the reported size before the next frame.
+
+If you need the mask in a later pass, use `~stencil_store:Store`, then `~stencil_load:Load`. Use
+`~depth_store` and `~depth_load` separately for depth. When several masks share a byte, use
+`~compare_mask` to select the bits to test and `~write_mask` to select the bits to change. Use
+`~depth_test:Gpu.Depth.Less` if the masked draw also needs depth testing.
+
+End the pass before releasing the stencil target. Stencil targets use one sample per pixel.
+`Gpu.Multisample` does not use these targets.
+
 ## Smooth triangle edges
 
 Multisample anti-aliasing checks coverage at several points in each pixel. To resolve the draw, the

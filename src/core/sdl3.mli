@@ -1416,6 +1416,158 @@ module Gpu : sig
         acquisition or pass setup consumes the buffer, as in
         {!Gpu.begin_swapchain_render_pass}. *)
   end
+
+  module Stencil : sig
+    (** Stencil tests use an 8-bit value per pixel to control where a draw
+        writes color. These targets can also hold depth values. *)
+
+    type target
+
+    type format = D24_unorm_s8_uint | D32_float_s8_uint
+
+    type comparison =
+      | Never
+      | Less
+      | Equal
+      | Less_equal
+      | Greater
+      | Not_equal
+      | Greater_equal
+      | Always
+
+    type operation =
+      | Keep
+      | Zero
+      | Replace  (** Write the current reference value. *)
+      | Increment_clamp
+      | Decrement_clamp
+      | Invert
+      | Increment_wrap
+      | Decrement_wrap
+
+    type face
+
+    type state
+
+    type load =
+      | Load  (** Keep stencil values stored by an earlier pass. *)
+      | Clear of int  (** Set every stencil value to an integer in [0, 255]. *)
+      | Dont_care  (** Leave the initial stencil values undefined. *)
+
+    type window_pass =
+      | No_image
+      | Pass of render_pass
+      | Resize_stencil of int * int  (** Required target size in pixels. *)
+
+    val face :
+      ?fail:operation ->
+      ?depth_fail:operation ->
+      ?pass:operation ->
+      comparison ->
+      face
+    (** Compare the reference with the stored value after masking both with the
+        comparison mask. Select the operation for stencil failure, depth failure
+        after stencil success, and success of both tests. All three operations
+        default to [Keep]. *)
+
+    val state :
+      ?back:face -> ?compare_mask:int -> ?write_mask:int -> face -> state
+    (** Configure the front face. The back face defaults to the same settings.
+        The two masks select the bits used for comparisons and writes. Both
+        default to 255 and must be in [0, 255]. *)
+
+    val supports_format : device -> format -> bool
+    (** Test support on the device. At least one of the two formats is available
+        on an SDL GPU device. *)
+
+    val create_target : device -> format:format -> w:int -> h:int -> target
+    (** Allocate a combined depth and stencil target. It has one mip level and
+        one sample per pixel. Width and height must be in [1, 16384]. *)
+
+    val target_format : target -> format
+
+    val target_size : target -> int * int
+
+    val release_target : target -> unit
+    (** End any pass that uses the target before releasing it. Recorded commands
+        remain valid. Releasing a closed target does nothing. *)
+
+    val create_graphics_pipeline :
+      ?vertex_layout:vertex_layout ->
+      ?vertex_layouts:vertex_buffer_layout list ->
+      ?blend:Blend.t ->
+      ?color_write_mask:color_component list ->
+      ?depth_test:Depth.test ->
+      ?depth_write:bool ->
+      ?stencil:state ->
+      device ->
+      format:texture_format ->
+      stencil_format:format ->
+      vertex:vertex shader ->
+      fragment:fragment shader ->
+      primitive:primitive ->
+      graphics_pipeline
+    (** Use this pipeline with a pass that has the matching color and stencil
+        formats. Depth and stencil tests are off by default. Pass [stencil] to
+        enable the stencil test. If you enable a depth test, depth writes
+        default to on. To write only the stencil mask, use an empty color write
+        mask. *)
+
+    val create_swapchain_pipeline :
+      ?vertex_layout:vertex_layout ->
+      ?vertex_layouts:vertex_buffer_layout list ->
+      ?blend:Blend.t ->
+      ?color_write_mask:color_component list ->
+      ?depth_test:Depth.test ->
+      ?depth_write:bool ->
+      ?stencil:state ->
+      swapchain ->
+      stencil_format:format ->
+      vertex:vertex shader ->
+      fragment:fragment shader ->
+      primitive:primitive ->
+      graphics_pipeline
+    (** Like [create_graphics_pipeline], using the claim's color format. *)
+
+    val begin_render_pass :
+      ?mip_level:int ->
+      ?store:store_op ->
+      ?cycle:bool ->
+      ?depth_load:Depth.load ->
+      ?depth_store:store_op ->
+      ?stencil_load:load ->
+      ?stencil_store:store_op ->
+      command_buffer ->
+      target:texture ->
+      load:load_op ->
+      stencil:target ->
+      render_pass
+    (** Begin a color pass with a depth and stencil target. The target must
+        match the color level's size and belong to the same device. By default
+        clear depth to 1 and stencil to 0, then discard both at the end of the
+        pass. Load only values stored in an earlier pass. [cycle] applies only
+        to the color target. *)
+
+    val begin_swapchain_render_pass :
+      ?depth_load:Depth.load ->
+      ?depth_store:store_op ->
+      ?stencil_load:load ->
+      ?stencil_store:store_op ->
+      command_buffer ->
+      swapchain ->
+      clear:Color.t ->
+      stencil:target ->
+      window_pass
+    (** Wait for a window image, as in {!Depth.begin_swapchain_render_pass}. If
+        the target does not match the image size, clear the image, submit the
+        command buffer, and return [Resize_stencil]. End and submit a returned
+        pass. On [No_image], the buffer stays open and you can cancel it. *)
+
+    val set_reference : render_pass -> int -> unit
+    (** Set the reference value for subsequent draws in a pass with a stencil
+        target. The value defaults to 0 at the start of a pass and must be in
+        [0, 255]. *)
+  end
 end
 
 type +'access texture

@@ -946,6 +946,166 @@ module Gpu = struct
       clear:Color.t ->
       window_pass = "osdl_gpu_begin_multisample_swapchain_render_pass"
   end
+
+  module Stencil = struct
+    type target = texture
+
+    type format = D24_unorm_s8_uint | D32_float_s8_uint
+
+    type comparison =
+      | Never
+      | Less
+      | Equal
+      | Less_equal
+      | Greater
+      | Not_equal
+      | Greater_equal
+      | Always
+
+    type operation =
+      | Keep
+      | Zero
+      | Replace
+      | Increment_clamp
+      | Decrement_clamp
+      | Invert
+      | Increment_wrap
+      | Decrement_wrap
+
+    type face = {
+      comparison : comparison;
+      fail : operation;
+      depth_fail : operation;
+      pass : operation;
+    }
+
+    type state = {
+      front : face;
+      back : face;
+      compare_mask : int;
+      write_mask : int;
+    }
+
+    type load = Load | Clear of int | Dont_care
+
+    type window_pass =
+      | No_image
+      | Pass of render_pass
+      | Resize_stencil of int * int
+
+    let face ?(fail = Keep) ?(depth_fail = Keep) ?(pass = Keep) comparison =
+      { comparison; fail; depth_fail; pass }
+
+    let state ?back ?(compare_mask = 255) ?(write_mask = 255) front =
+      if
+        compare_mask < 0 || compare_mask > 255 || write_mask < 0
+        || write_mask > 255
+      then invalid_arg "Stencil masks must be in [0, 255]";
+      {
+        front;
+        back = Option.value back ~default:front;
+        compare_mask;
+        write_mask;
+      }
+
+    external supports_format : device -> format -> bool
+      = "osdl_gpu_supports_stencil_format"
+
+    external create_target : device -> format:format -> w:int -> h:int -> target
+      = "osdl_gpu_create_stencil_target"
+
+    external target_format : target -> format = "osdl_gpu_stencil_target_format"
+
+    let target_size target = texture_size target
+
+    let release_target = release_texture
+
+    type pipeline_state = {
+      format : format;
+      depth_test : Depth.test;
+      depth_write : bool;
+      stencil : state option;
+    }
+
+    external create_pipeline :
+      ?vertex_layout:vertex_layout ->
+      ?vertex_layouts:vertex_buffer_layout list ->
+      ?blend:Blend.t ->
+      ?color_write_mask:color_component list ->
+      Depth.pipeline_target ->
+      vertex:vertex shader ->
+      fragment:fragment shader ->
+      primitive:primitive ->
+      pipeline_state ->
+      graphics_pipeline
+      = "osdl_gpu_create_stencil_pipeline_byte"
+        "osdl_gpu_create_stencil_pipeline"
+
+    let pipeline_state ?(depth_test = Depth.Disabled) ?depth_write ?stencil
+        format =
+      let depth_write =
+        Option.value depth_write ~default:(depth_test <> Depth.Disabled)
+      in
+      { format; depth_test; depth_write; stencil }
+
+    let create_graphics_pipeline ?vertex_layout ?vertex_layouts ?blend
+        ?color_write_mask ?depth_test ?depth_write ?stencil device ~format
+        ~stencil_format ~vertex ~fragment ~primitive =
+      create_pipeline ?vertex_layout ?vertex_layouts ?blend ?color_write_mask
+        (Depth.Offscreen (device, format))
+        ~vertex ~fragment ~primitive
+        (pipeline_state ?depth_test ?depth_write ?stencil stencil_format)
+
+    let create_swapchain_pipeline ?vertex_layout ?vertex_layouts ?blend
+        ?color_write_mask ?depth_test ?depth_write ?stencil claim
+        ~stencil_format ~vertex ~fragment ~primitive =
+      create_pipeline ?vertex_layout ?vertex_layouts ?blend ?color_write_mask
+        (Depth.Window claim) ~vertex ~fragment ~primitive
+        (pipeline_state ?depth_test ?depth_write ?stencil stencil_format)
+
+    type attachment = {
+      target : target;
+      depth_load : Depth.load;
+      depth_store : store_op;
+      stencil_load : load;
+      stencil_store : store_op;
+    }
+
+    let attachment target depth_load depth_store stencil_load stencil_store =
+      { target; depth_load; depth_store; stencil_load; stencil_store }
+
+    external begin_render_pass_raw :
+      ?mip_level:int ->
+      ?store:store_op ->
+      ?cycle:bool ->
+      command_buffer ->
+      target:texture ->
+      load:load_op ->
+      attachment ->
+      render_pass
+      = "osdl_gpu_begin_depth_render_pass_byte"
+        "osdl_gpu_begin_depth_render_pass"
+
+    let begin_render_pass ?mip_level ?store ?cycle
+        ?(depth_load = Depth.Clear 1.) ?(depth_store = Discard)
+        ?(stencil_load = Clear 0) ?(stencil_store = Discard) commands ~target
+        ~load ~stencil =
+      begin_render_pass_raw ?mip_level ?store ?cycle commands ~target ~load
+        (attachment stencil depth_load depth_store stencil_load stencil_store)
+
+    external begin_swapchain_render_pass_raw :
+      command_buffer -> swapchain -> clear:Color.t -> attachment -> window_pass
+      = "osdl_gpu_begin_depth_swapchain_render_pass"
+
+    let begin_swapchain_render_pass ?(depth_load = Depth.Clear 1.)
+        ?(depth_store = Discard) ?(stencil_load = Clear 0)
+        ?(stencil_store = Discard) commands claim ~clear ~stencil =
+      begin_swapchain_render_pass_raw commands claim ~clear
+        (attachment stencil depth_load depth_store stencil_load stencil_store)
+
+    external set_reference : render_pass -> int -> unit
+      = "osdl_gpu_set_stencil_reference"
+  end
 end
 
 type +'access texture
