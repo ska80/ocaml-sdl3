@@ -293,8 +293,36 @@ If you need the mask in a later pass, use `~stencil_store:Store`, then `~stencil
 `~compare_mask` to select the bits to test and `~write_mask` to select the bits to change. Use
 `~depth_test:Gpu.Depth.Less` if the masked draw also needs depth testing.
 
-End the pass before releasing the stencil target. Stencil targets use one sample per pixel.
-`Gpu.Multisample` does not use these targets.
+End the pass before releasing the stencil target. `Gpu.Stencil.create_target` creates a
+single-sample target.
+
+### Smooth stencil edges
+
+Use `Gpu.Stencil.Multisample` to smooth the edge of a stencil mask. Choose a sample count that both
+the color and stencil formats support:
+
+```ocaml
+let mask_samples device ~format ~stencil_format =
+  let open Sdl3.Gpu in
+  List.find_opt
+    (fun samples ->
+      Multisample.supports_color_format device ~format ~samples
+      && Stencil.Multisample.supports_format device ~format:stencil_format ~samples)
+    Multisample.[ Four; Two; Eight ]
+```
+
+With that count, create the target and pipelines with `Gpu.Stencil.Multisample`. Use the same
+stencil state and `Gpu.Stencil.set_reference` calls as in a single-sample pass. A pixel at the edge
+of the mask can contain both marked and unmarked samples.
+
+Use `Gpu.Stencil.Multisample.begin_render_pass` to resolve color into a texture. Use
+`Gpu.Stencil.Multisample.begin_swapchain_render_pass` to resolve directly into a window image.  The
+window [resize result](#resolve-directly-into-a-window) works the same way as for other multisample
+passes.
+
+The pass clears depth to `1.` and stencil to `0` unless you pass `~clear_depth` or `~clear_stencil`.
+Only the resolved color stays available after the pass. If you need to save and load a stencil mask
+across passes, use the single-sample API.
 
 ## Smooth triangle edges
 

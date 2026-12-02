@@ -1633,6 +1633,184 @@ let stencil_window device claim =
             in
             draw_depth buffer pass pipeline (uniform_coordinates 0.25 1. 0. 0.))
 
+let multisample_stencil_formats device format =
+  let open Gpu in
+  List.find_map
+    (fun samples ->
+      if not (Multisample.supports_color_format device ~format ~samples) then
+        None
+      else
+        List.find_opt
+          (fun format ->
+            Stencil.Multisample.supports_format device ~format ~samples)
+          Stencil.[ D24_unorm_s8_uint; D32_float_s8_uint ]
+        |> Option.map (fun stencil_format -> (samples, stencil_format)))
+    Multisample.[ Four; Two; Eight ]
+
+let multisample_stencil_rendering device =
+  let open Gpu in
+  let module Mask = Stencil.Multisample in
+  let format = Rgba8_unorm in
+  match multisample_stencil_formats device format with
+  | None ->
+      Printf.eprintf "Skipping combined stencil MSAA: No matching format\n%!"
+  | Some (samples, stencil_format) ->
+      let w = 16 and h = 16 in
+      let clear = Color.rgb 0 0 0 in
+      let@ target =
+        using Mask.release_target
+          (Mask.create_target device ~format ~stencil_format ~samples ~w ~h)
+      in
+      check (Mask.target_size target = (w, h)) "Multisample stencil size";
+      check
+        (Mask.target_format target = stencil_format)
+        "Multisample stencil format";
+      let@ resolve =
+        using release_texture
+          (create_texture device ~format ~usage:Color_target ~w ~h)
+      in
+      let@ mask_vertex = using release_shader (triangle_vertex device) in
+      let@ mask_fragment = using release_shader (triangle_fragment device) in
+      let mark =
+        Stencil.state ~write_mask:0x0f (Stencil.face ~pass:Replace Always)
+      in
+      let@ writer =
+        using release_graphics_pipeline
+          (Mask.create_graphics_pipeline target ~color_write_mask:[]
+             ~stencil:mark ~vertex:mask_vertex ~fragment:mask_fragment
+             ~primitive:Triangle_list)
+      in
+      let@ vertex = using release_shader (depth_vertex device) in
+      let@ fragment = using release_shader (depth_fragment device) in
+      let read = Stencil.state ~write_mask:0 (Stencil.face Equal) in
+      let@ reader =
+        using release_graphics_pipeline
+          (Mask.create_graphics_pipeline target ~depth_test:Less ~stencil:read
+             ~vertex ~fragment ~primitive:Triangle_list)
+      in
+      let@ single =
+        using release_graphics_pipeline
+          (Stencil.create_graphics_pipeline device ~format ~stencil_format
+             ~stencil:read ~vertex ~fragment ~primitive:Triangle_list)
+      in
+      let start ?clear_depth ?clear_stencil commands =
+        Mask.begin_render_pass ?clear_depth ?clear_stencil commands ~target
+          ~resolve ~clear
+      in
+      let near = uniform_coordinates 0.25 1. 0. 0. in
+      let far = uniform_coordinates 0.75 0. 0. 1. in
+      let frame ?clear_depth first second =
+        submit_gpu device (fun commands ->
+            invalid (fun () -> start ~clear_stencil:(-1) commands);
+            invalid (fun () -> start ~clear_stencil:256 commands);
+            using end_render_pass
+              (start ?clear_depth ~clear_stencil:0xa0 commands) (fun pass ->
+                invalid (fun () -> Mask.release_target target);
+                invalid (fun () -> release_texture resolve);
+                invalid (fun () -> bind_graphics_pipeline pass single);
+                bind_graphics_pipeline pass writer;
+                Stencil.set_reference pass 0xb5;
+                draw_primitives pass ~vertices:3;
+                Stencil.set_reference pass 0xa5;
+                draw_depth commands pass reader first;
+                draw_depth commands pass reader second))
+      in
+      List.iter
+        (fun (first, second) ->
+          frame first second;
+          let pixels =
+            gpu_texture_data device (texture_region resolve) ~size:(4 * w * h)
+          in
+          let empty = ref false and full = ref false and partial = ref false in
+          for i = 0 to (w * h) - 1 do
+            let offset = 4 * i in
+            let red = pixels.{offset} in
+            if red = 0 then empty := true
+            else if red = 255 then full := true
+            else partial := true;
+            check
+              (pixels.{offset + 1} = 0
+              && pixels.{offset + 2} = 0
+              && pixels.{offset + 3} = 255)
+              "The far triangle is hidden at every sample"
+          done;
+          check
+            (!empty && !full && !partial)
+            "The resolved stencil mask has partial coverage along its edge")
+        [ (near, far); (far, near) ];
+      frame ~clear_depth:0. near far;
+      check
+        (color_target_matches device resolve clear ~tolerance:0)
+        "Clear depth still controls masked multisample draws";
+      Mask.release_target target;
+      invalid (fun () -> Mask.target_format target)
+
+let multisample_stencil_window device claim =
+  let open Gpu in
+  let module Mask = Stencil.Multisample in
+  let format = swapchain_format claim in
+  match multisample_stencil_formats device format with
+  | None ->
+      Printf.eprintf "Skipping window stencil MSAA: No matching format\n%!"
+  | Some (samples, stencil_format) -> (
+      let clear = Color.rgb 0 0 0 in
+      let with_target ~w ~h =
+        using Mask.release_target
+          (Mask.create_target device ~format ~stencil_format ~samples ~w ~h)
+      in
+      let commands f =
+        using cancel_command_buffer (acquire_command_buffer device) f
+      in
+      let begin_pass ?clear_stencil commands target =
+        Mask.begin_swapchain_render_pass ?clear_stencil commands claim ~target
+          ~clear
+      in
+      let w, h =
+        with_target ~w:1 ~h:1 (fun target ->
+            commands (fun buffer ->
+                match begin_pass buffer target with
+                | Recreate_target { w; h; format = actual } ->
+                    check
+                      (w > 1 && h > 1 && actual = format)
+                      "Stencil resolve size and format";
+                    invalid (fun () -> submit_command_buffer buffer);
+                    (w, h)
+                | No_image -> failwith "No image for multisample stencil resize"
+                | Pass pass ->
+                    end_render_pass pass;
+                    submit_command_buffer buffer;
+                    failwith
+                      "An undersized multisample stencil target was accepted"))
+      in
+      let@ target = with_target ~w ~h in
+      let@ buffer = commands in
+      invalid (fun () -> begin_pass ~clear_stencil:256 buffer target);
+      match begin_pass ~clear_stencil:7 buffer target with
+      | No_image -> failwith "No image for window stencil resolve"
+      | Recreate_target _ ->
+          failwith "The replacement stencil target should fit"
+      | Pass pass ->
+          Fun.protect
+            ~finally:(fun () ->
+              end_render_pass pass;
+              using release_fence (submit_and_acquire_fence buffer) wait_fence)
+            (fun () ->
+              Stencil.set_reference pass 7;
+              check
+                (render_pass_size pass = (w, h))
+                "Window multisample stencil size";
+              if List.mem Spirv (shader_formats device) then
+                let@ vertex = using release_shader (depth_vertex device) in
+                let@ fragment = using release_shader (depth_fragment device) in
+                let@ pipeline =
+                  using release_graphics_pipeline
+                    (Mask.create_graphics_pipeline target ~depth_test:Less
+                       ~stencil:(Stencil.state (Stencil.face Equal))
+                       ~vertex ~fragment ~primitive:Triangle_list)
+                in
+                draw_depth buffer pass pipeline
+                  (uniform_coordinates 0.25 1. 0. 0.)))
+
 let upload_resource_textures device commands a b index =
   let open Gpu in
   let pixels reds =
@@ -2771,6 +2949,7 @@ let window device context =
           depth_window device claim;
           multisample_window device context claim;
           stencil_window device claim;
+          multisample_stencil_window device claim;
           if List.mem Gpu.Spirv (Gpu.shader_formats device) then (
             triangle device context claim;
             mesh device claim;
@@ -2820,6 +2999,7 @@ let () =
             depth_rendering device;
             stencil_rendering device;
             multisampling device context;
+            multisample_stencil_rendering device;
             offscreen_sampling device;
             sample_generated_mips device;
             sampler_modes device;

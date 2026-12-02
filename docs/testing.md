@@ -160,7 +160,9 @@ window test replaces a target that does not match the acquired image size.
 
 The stencil tests check that masked writes leave color unchanged and that stored masks work in a
 later pass. They check the stencil operation on depth failure and load depth separately. A window
-test draws with stencil after replacing a target of the wrong size.
+test draws with stencil after replacing a target of the wrong size. With multisampling, the tests
+check partial coverage along the mask edge and depth ordering inside it. They also submit a masked
+resolve directly to a window.
 
 The multisample tests read back partially covered pixels along a resolved triangle edge. They also
 resolve overlapping triangles with depth and reject incompatible pipelines or resolve textures.

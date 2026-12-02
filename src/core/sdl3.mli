@@ -1567,6 +1567,80 @@ module Gpu : sig
     (** Set the reference value for subsequent draws in a pass with a stencil
         target. The value defaults to 0 at the start of a pass and must be in
         [0, 255]. *)
+
+    module Multisample : sig
+      (** Combine a stencil mask with multisample anti-aliasing. The pass
+          resolves color into a texture or window image. *)
+
+      type target
+      (** A color target and a matching depth and stencil target. *)
+
+      val supports_format :
+        device -> format:format -> samples:Multisample.samples -> bool
+      (** Test support for the stencil format and sample count. Check the color
+          format separately with {!Gpu.Multisample.supports_color_format}. *)
+
+      val create_target :
+        device ->
+        format:texture_format ->
+        stencil_format:format ->
+        samples:Multisample.samples ->
+        w:int ->
+        h:int ->
+        target
+      (** Allocate color, depth, and stencil storage with the same size and
+          sample count. Width and height must be in [1, 16384]. *)
+
+      val target_size : target -> int * int
+
+      val target_format : target -> format
+      (** Return the target's stencil format. *)
+
+      val release_target : target -> unit
+      (** End any pass using the target first. Already recorded commands stay
+          valid. Releasing a closed target does nothing. *)
+
+      val create_graphics_pipeline :
+        ?vertex_layout:vertex_layout ->
+        ?vertex_layouts:vertex_buffer_layout list ->
+        ?blend:Blend.t ->
+        ?color_write_mask:color_component list ->
+        ?depth_test:Depth.test ->
+        ?depth_write:bool ->
+        ?stencil:state ->
+        target ->
+        vertex:vertex shader ->
+        fragment:fragment shader ->
+        primitive:primitive ->
+        graphics_pipeline
+      (** Use the target's formats and sample count. The depth and stencil
+          settings work as in {!Stencil.create_graphics_pipeline}. The pipeline
+          does not keep the target open. *)
+
+      val begin_render_pass :
+        ?clear_depth:float ->
+        ?clear_stencil:int ->
+        command_buffer ->
+        target:target ->
+        resolve:texture ->
+        clear:Color.t ->
+        render_pass
+      (** Like {!Gpu.Multisample.begin_render_pass}, with depth and stencil
+          cleared to [1.] and [0] by default. Pass a finite depth in [0, 1] and
+          a stencil value in [0, 255]. Use {!Stencil.set_reference} during the
+          pass. Only the resolved color stays available after the pass. *)
+
+      val begin_swapchain_render_pass :
+        ?clear_depth:float ->
+        ?clear_stencil:int ->
+        command_buffer ->
+        swapchain ->
+        target:target ->
+        clear:Color.t ->
+        Multisample.window_pass
+      (** Like {!Gpu.Multisample.begin_swapchain_render_pass}, with the same
+          depth and stencil clears as [begin_render_pass]. *)
+    end
   end
 end
 

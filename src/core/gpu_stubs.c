@@ -634,6 +634,13 @@ CAMLprim value osdl_gpu_supports_multisample_depth_format(value device, value fo
         SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, osdl_gpu_msaa_samples(count)));
 }
 
+CAMLprim value osdl_gpu_supports_multisample_stencil_format(value device, value format,
+                                                            value count) {
+    return Val_bool(osdl_gpu_supports_msaa(
+        osdl_live(device), osdl_gpu_stencil_formats[Int_val(format)],
+        SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, osdl_gpu_msaa_samples(count)));
+}
+
 static void osdl_gpu_require_msaa(SDL_GPUDevice* device, SDL_GPUTextureFormat format,
                                   SDL_GPUTextureUsageFlags usage, SDL_GPUSampleCount samples) {
     osdl_gpu_require_texture_format(device, format, usage);
@@ -642,10 +649,12 @@ static void osdl_gpu_require_msaa(SDL_GPUDevice* device, SDL_GPUTextureFormat fo
             "SDL_GPUTextureSupportsSampleCount: Unsupported sample count for this format");
 }
 
-CAMLprim value osdl_gpu_create_multisample_target(value depth_format, value device, value format,
-                                                  value count, value width, value height) {
-    CAMLparam5(depth_format, device, format, count, width);
-    CAMLxparam1(height);
+static value osdl_gpu_create_multisample_images(value device, value format, value count,
+                                                value width, value height,
+                                                SDL_GPUTextureFormat native_depth,
+                                                value                depth_format) {
+    CAMLparam5(device, format, count, width, height);
+    CAMLxparam1(depth_format);
     CAMLlocal3(target, color, depth);
 
     const SDL_GPUTextureUsageFlags color_usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
@@ -657,11 +666,8 @@ CAMLprim value osdl_gpu_create_multisample_target(value depth_format, value devi
     intnat               w = Long_val(width), h = Long_val(height);
     osdl_gpu_check_image_size(w, h);
     osdl_gpu_require_msaa(d, native, color_usage, samples);
-    SDL_GPUTextureFormat native_depth = SDL_GPU_TEXTUREFORMAT_INVALID;
-    if (Is_block(depth_format)) {
-        native_depth = osdl_gpu_depth_formats[Int_val(Some_val(depth_format))];
+    if (native_depth != SDL_GPU_TEXTUREFORMAT_INVALID)
         osdl_gpu_require_msaa(d, native_depth, depth_usage, samples);
-    }
     color = osdl_new_gpu_texture(device, Val_unit, width, height, Val_int(1), native, color_usage);
     depth = Val_unit;
     if (native_depth != SDL_GPU_TEXTUREFORMAT_INVALID)
@@ -689,9 +695,33 @@ CAMLprim value osdl_gpu_create_multisample_target(value depth_format, value devi
     CAMLreturn(target);
 }
 
+CAMLprim value osdl_gpu_create_multisample_target(value depth_format, value device, value format,
+                                                  value count, value width, value height) {
+    SDL_GPUTextureFormat native_depth = Is_long(depth_format)
+                                          ? SDL_GPU_TEXTUREFORMAT_INVALID
+                                          : osdl_gpu_depth_formats[Int_val(Some_val(depth_format))];
+    return osdl_gpu_create_multisample_images(device, format, count, width, height, native_depth,
+                                              depth_format);
+}
+
 CAMLprim value osdl_gpu_create_multisample_target_byte(value* argv, int argc) {
     (void)argc;
     return osdl_gpu_create_multisample_target(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]);
+}
+
+CAMLprim value osdl_gpu_create_multisample_stencil_target(value device, value format,
+                                                          value stencil_format, value count,
+                                                          value width, value height) {
+    /* The optional format field is for the separate depth-only API. */
+    SDL_GPUTextureFormat native = osdl_gpu_stencil_formats[Int_val(stencil_format)];
+    return osdl_gpu_create_multisample_images(device, format, count, width, height, native,
+                                              Val_none);
+}
+
+CAMLprim value osdl_gpu_create_multisample_stencil_target_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_create_multisample_stencil_target(argv[0], argv[1], argv[2], argv[3], argv[4],
+                                                      argv[5]);
 }
 
 CAMLprim value osdl_gpu_multisample_target_size(value target) {
@@ -701,6 +731,10 @@ CAMLprim value osdl_gpu_multisample_target_size(value target) {
 CAMLprim value osdl_gpu_multisample_target_depth_format(value target) {
     osdl_gpu_live_texture(Field(target, GPU_MSAA_COLOR));
     return Field(target, GPU_MSAA_DEPTH_FORMAT);
+}
+
+CAMLprim value osdl_gpu_multisample_target_stencil_format(value target) {
+    return osdl_gpu_stencil_target_format(Field(target, GPU_MSAA_DEPTH));
 }
 
 CAMLprim value osdl_gpu_release_multisample_target(value target) {
@@ -1215,25 +1249,48 @@ CAMLprim value osdl_gpu_create_stencil_pipeline_byte(value* argv, int argc) {
                                             argv[6], argv[7], argv[8]);
 }
 
+static value osdl_gpu_create_msaa_pipeline(value layout, value layouts, value blend,
+                                           value write_mask, value target, value vertex,
+                                           value fragment, value primitive,
+                                           const osdl_gpu_pipeline_depth* depth) {
+    value color = Field(target, GPU_MSAA_COLOR);
+    osdl_gpu_live_texture(color);
+    return osdl_gpu_create_pipeline(layout, layouts, blend, write_mask, osdl_parent(color), vertex,
+                                    fragment, primitive, osdl_gpu_image_format(color), depth,
+                                    Int_val(Field(target, GPU_MSAA_SAMPLES)));
+}
+
 CAMLprim value osdl_gpu_create_multisample_pipeline(value layout, value layouts, value blend,
                                                     value write_mask, value target, value vertex,
                                                     value fragment, value primitive,
                                                     value depth_config) {
-    value color = Field(target, GPU_MSAA_COLOR);
-    osdl_gpu_live_texture(color);
     osdl_gpu_pipeline_depth depth;
     bool                    has_depth = Is_block(depth_config);
     if (has_depth) depth = osdl_gpu_depth_pipeline_info(Some_val(depth_config));
-    return osdl_gpu_create_pipeline(layout, layouts, blend, write_mask, osdl_parent(color), vertex,
-                                    fragment, primitive, osdl_gpu_image_format(color),
-                                    has_depth ? &depth : NULL,
-                                    Int_val(Field(target, GPU_MSAA_SAMPLES)));
+    return osdl_gpu_create_msaa_pipeline(layout, layouts, blend, write_mask, target, vertex,
+                                         fragment, primitive, has_depth ? &depth : NULL);
 }
 
 CAMLprim value osdl_gpu_create_multisample_pipeline_byte(value* argv, int argc) {
     (void)argc;
     return osdl_gpu_create_multisample_pipeline(argv[0], argv[1], argv[2], argv[3], argv[4],
                                                 argv[5], argv[6], argv[7], argv[8]);
+}
+
+CAMLprim value osdl_gpu_create_multisample_stencil_pipeline(value layout, value layouts,
+                                                            value blend, value write_mask,
+                                                            value target, value vertex,
+                                                            value fragment, value primitive,
+                                                            value config) {
+    osdl_gpu_pipeline_depth depth = osdl_gpu_stencil_pipeline_info(config);
+    return osdl_gpu_create_msaa_pipeline(layout, layouts, blend, write_mask, target, vertex,
+                                         fragment, primitive, &depth);
+}
+
+CAMLprim value osdl_gpu_create_multisample_stencil_pipeline_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_create_multisample_stencil_pipeline(argv[0], argv[1], argv[2], argv[3], argv[4],
+                                                        argv[5], argv[6], argv[7], argv[8]);
 }
 
 CAMLprim value osdl_gpu_release_graphics_pipeline(value pipeline) {
@@ -1961,22 +2018,30 @@ CAMLprim value osdl_gpu_begin_depth_render_pass_byte(value* argv, int argc) {
                                             argv[6]);
 }
 
-static bool osdl_gpu_multisample_depth_info(value target, value clear_depth,
+static bool osdl_gpu_multisample_depth_info(value target, value clear_depth, value clear_stencil,
                                             SDL_GPUDepthStencilTargetInfo* info) {
     value depth = Field(target, GPU_MSAA_DEPTH);
+    bool  has_stencil = depth != Val_unit && osdl_gpu_has_stencil(osdl_gpu_image_format(depth));
+    if (!has_stencil && Is_block(clear_stencil))
+        caml_invalid_argument("The multisample target has no stencil buffer to clear");
     if (depth == Val_unit) {
         if (Is_block(clear_depth))
             caml_invalid_argument("The multisample target has no depth buffer to clear");
         return false;
     }
     float z = Is_long(clear_depth) ? 1.0f : osdl_gpu_clear_depth(Double_val(Some_val(clear_depth)));
+    Uint8 stencil =
+        Is_long(clear_stencil)
+            ? 0
+            : osdl_gpu_stencil_byte(Some_val(clear_stencil), "Clear stencil must be in [0, 255]");
 
     *info = (SDL_GPUDepthStencilTargetInfo){
         .texture          = osdl_gpu_live_texture(depth),
         .clear_depth      = z,
         .load_op          = SDL_GPU_LOADOP_CLEAR,
         .store_op         = SDL_GPU_STOREOP_DONT_CARE,
-        .stencil_load_op  = SDL_GPU_LOADOP_DONT_CARE,
+        .clear_stencil    = stencil,
+        .stencil_load_op  = has_stencil ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_DONT_CARE,
         .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE,
     };
     return true;
@@ -2008,9 +2073,10 @@ static void osdl_gpu_publish_multisample_pass(value pass, SDL_GPURenderPass* ptr
     Store_field(pass, GPU_PASS_SAMPLE_COUNT, Field(target, GPU_MSAA_SAMPLES));
 }
 
-CAMLprim value osdl_gpu_begin_multisample_render_pass(value clear_depth, value buffer, value target,
-                                                      value resolve, value clear) {
-    CAMLparam5(clear_depth, buffer, target, resolve, clear);
+static value osdl_gpu_begin_msaa_texture_pass(value clear_depth, value clear_stencil, value buffer,
+                                              value target, value resolve, value clear) {
+    CAMLparam5(clear_depth, clear_stencil, buffer, target, resolve);
+    CAMLxparam1(clear);
     CAMLlocal1(pass);
 
     pass                           = osdl_gpu_new_render_pass(buffer, false, true);
@@ -2036,11 +2102,31 @@ CAMLprim value osdl_gpu_begin_multisample_render_pass(value clear_depth, value b
             "The GPU resolve texture must match the multisample target's size and format");
 
     SDL_GPUDepthStencilTargetInfo depth_info;
-    bool has_depth         = osdl_gpu_multisample_depth_info(target, clear_depth, &depth_info);
+    bool                          has_depth =
+        osdl_gpu_multisample_depth_info(target, clear_depth, clear_stencil, &depth_info);
     SDL_GPURenderPass* ptr = osdl_gpu_begin_resolve_pass(commands, color_ptr, resolve_ptr, clear,
                                                          has_depth ? &depth_info : NULL);
     osdl_gpu_publish_multisample_pass(pass, ptr, target, resolve, w, h);
     CAMLreturn(pass);
+}
+
+CAMLprim value osdl_gpu_begin_multisample_render_pass(value clear_depth, value buffer, value target,
+                                                      value resolve, value clear) {
+    return osdl_gpu_begin_msaa_texture_pass(clear_depth, Val_none, buffer, target, resolve, clear);
+}
+
+CAMLprim value osdl_gpu_begin_multisample_stencil_render_pass(value clear_depth,
+                                                              value clear_stencil, value buffer,
+                                                              value target, value resolve,
+                                                              value clear) {
+    return osdl_gpu_begin_msaa_texture_pass(clear_depth, clear_stencil, buffer, target, resolve,
+                                            clear);
+}
+
+CAMLprim value osdl_gpu_begin_multisample_stencil_render_pass_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_begin_multisample_stencil_render_pass(argv[0], argv[1], argv[2], argv[3],
+                                                          argv[4], argv[5]);
 }
 
 /* Swapchain render passes. */
@@ -2175,10 +2261,10 @@ CAMLprim value osdl_gpu_begin_depth_swapchain_render_pass(value buffer, value cl
     return osdl_gpu_begin_window_pass(buffer, claim, color, depth_config);
 }
 
-CAMLprim value osdl_gpu_begin_multisample_swapchain_render_pass(value clear_depth, value buffer,
-                                                                value claim, value target,
-                                                                value clear) {
-    CAMLparam5(clear_depth, buffer, claim, target, clear);
+static value osdl_gpu_begin_msaa_window_pass(value clear_depth, value clear_stencil, value buffer,
+                                             value claim, value target, value clear) {
+    CAMLparam5(clear_depth, clear_stencil, buffer, claim, target);
+    CAMLxparam1(clear);
     CAMLlocal2(pass, result);
 
     pass   = osdl_gpu_new_render_pass(buffer, false, true);
@@ -2192,7 +2278,8 @@ CAMLprim value osdl_gpu_begin_multisample_swapchain_render_pass(value clear_dept
     if (osdl_parent(color) != osdl_parent(buffer))
         caml_invalid_argument("Use a multisample target from the window's GPU device");
     SDL_GPUDepthStencilTargetInfo depth_info;
-    bool has_depth              = osdl_gpu_multisample_depth_info(target, clear_depth, &depth_info);
+    bool                          has_depth =
+        osdl_gpu_multisample_depth_info(target, clear_depth, clear_stencil, &depth_info);
     osdl_gpu_window_image image = osdl_gpu_acquire_window_image(buffer, claim, commands, window);
     if (!image.texture) CAMLreturn(Val_none);
 
@@ -2211,6 +2298,27 @@ CAMLprim value osdl_gpu_begin_multisample_swapchain_render_pass(value clear_dept
     osdl_gpu_track_window_image(buffer, claim);
     osdl_gpu_publish_multisample_pass(pass, ptr, target, Val_unit, image.w, image.h);
     CAMLreturn(result);
+}
+
+CAMLprim value osdl_gpu_begin_multisample_swapchain_render_pass(value clear_depth, value buffer,
+                                                                value claim, value target,
+                                                                value clear) {
+    return osdl_gpu_begin_msaa_window_pass(clear_depth, Val_none, buffer, claim, target, clear);
+}
+
+CAMLprim value osdl_gpu_begin_multisample_stencil_swapchain_render_pass(value clear_depth,
+                                                                        value clear_stencil,
+                                                                        value buffer, value claim,
+                                                                        value target, value clear) {
+    return osdl_gpu_begin_msaa_window_pass(clear_depth, clear_stencil, buffer, claim, target,
+                                           clear);
+}
+
+CAMLprim value osdl_gpu_begin_multisample_stencil_swapchain_render_pass_byte(value* argv,
+                                                                             int    argc) {
+    (void)argc;
+    return osdl_gpu_begin_multisample_stencil_swapchain_render_pass(argv[0], argv[1], argv[2],
+                                                                    argv[3], argv[4], argv[5]);
 }
 
 CAMLprim value osdl_gpu_render_pass_size(value pass) {

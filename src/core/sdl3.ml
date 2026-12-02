@@ -1105,6 +1105,78 @@ module Gpu = struct
 
     external set_reference : render_pass -> int -> unit
       = "osdl_gpu_set_stencil_reference"
+
+    module Multisample = struct
+      type target
+
+      external supports_format :
+        device -> format:format -> samples:Multisample.samples -> bool
+        = "osdl_gpu_supports_multisample_stencil_format"
+
+      external create_target :
+        device ->
+        format:texture_format ->
+        stencil_format:format ->
+        samples:Multisample.samples ->
+        w:int ->
+        h:int ->
+        target
+        = "osdl_gpu_create_multisample_stencil_target_byte"
+          "osdl_gpu_create_multisample_stencil_target"
+
+      external target_size : target -> int * int
+        = "osdl_gpu_multisample_target_size"
+
+      external target_format : target -> format
+        = "osdl_gpu_multisample_target_stencil_format"
+
+      external release_target : target -> unit
+        = "osdl_gpu_release_multisample_target"
+
+      external create_pipeline :
+        ?vertex_layout:vertex_layout ->
+        ?vertex_layouts:vertex_buffer_layout list ->
+        ?blend:Blend.t ->
+        ?color_write_mask:color_component list ->
+        target ->
+        vertex:vertex shader ->
+        fragment:fragment shader ->
+        primitive:primitive ->
+        pipeline_state ->
+        graphics_pipeline
+        = "osdl_gpu_create_multisample_stencil_pipeline_byte"
+          "osdl_gpu_create_multisample_stencil_pipeline"
+
+      let create_graphics_pipeline ?vertex_layout ?vertex_layouts ?blend
+          ?color_write_mask ?depth_test ?depth_write ?stencil target ~vertex
+          ~fragment ~primitive =
+        create_pipeline ?vertex_layout ?vertex_layouts ?blend ?color_write_mask
+          target ~vertex ~fragment ~primitive
+          (pipeline_state ?depth_test ?depth_write ?stencil
+             (target_format target))
+
+      external begin_render_pass :
+        ?clear_depth:float ->
+        ?clear_stencil:int ->
+        command_buffer ->
+        target:target ->
+        resolve:texture ->
+        clear:Color.t ->
+        render_pass
+        = "osdl_gpu_begin_multisample_stencil_render_pass_byte"
+          "osdl_gpu_begin_multisample_stencil_render_pass"
+
+      external begin_swapchain_render_pass :
+        ?clear_depth:float ->
+        ?clear_stencil:int ->
+        command_buffer ->
+        swapchain ->
+        target:target ->
+        clear:Color.t ->
+        Multisample.window_pass
+        = "osdl_gpu_begin_multisample_stencil_swapchain_render_pass_byte"
+          "osdl_gpu_begin_multisample_stencil_swapchain_render_pass"
+    end
   end
 end
 
