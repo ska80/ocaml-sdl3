@@ -26,10 +26,12 @@ static inline void osdl_gpu_require_no_atlas_reads(value device) {
 enum {
     GPU_SHADER_SAMPLERS = 2,
     GPU_SHADER_UNIFORMS,
-    GPU_MAX_SAMPLERS      = 16,
-    GPU_MAX_UNIFORMS      = 4,
+    GPU_SHADER_STORAGE_BUFFERS,
+    GPU_MAX_STORAGE_BUFFERS = 8,
+    GPU_MAX_SAMPLERS        = 16,
+    GPU_MAX_UNIFORMS        = 4,
     /* SDL's Vulkan backend uses a 4 KiB descriptor range for each uniform slot. */
-    GPU_MAX_UNIFORM_BYTES = 4096,
+    GPU_MAX_UNIFORM_BYTES   = 4096,
 };
 
 typedef struct {
@@ -122,7 +124,7 @@ enum {
     GPU_PASS_VERTEX_PREFIX,
     GPU_PASS_INDEX_BUFFER,
     GPU_PASS_INDEX_COUNT,
-    GPU_PASS_SAMPLERS,
+    GPU_PASS_RESOURCE_BINDINGS,
     GPU_PASS_TARGET,
     GPU_PASS_WIDTH,
     GPU_PASS_HEIGHT,

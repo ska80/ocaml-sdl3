@@ -561,6 +561,145 @@ let compute_buffers device context =
     (gpu_buffer_matches device vertex (Bytes.to_string untouched))
     "A GPU copy to a vertex buffer preserves the surrounding bytes"
 
+let graphics_storage device context =
+  let open Gpu in
+  let words a b c d =
+    let bytes = Bytes.create 16 in
+    List.iteri
+      (fun i n -> Bytes.set_int32_ne bytes (4 * i) (Int32.of_int n))
+      [ a; b; c; d ];
+    packed_bytes bytes
+  in
+  let@ source = using release_buffer (Compute.create_buffer device ~size:16) in
+  let@ shared = using release_buffer (Storage.create_buffer device ~size:16) in
+  let compute_view = Storage.as_compute shared in
+  let@ fragment_data =
+    using release_buffer (Storage.create_buffer device ~size:16)
+  in
+  let@ stale = using release_buffer (Storage.create_buffer device ~size:16) in
+  let with_upload data size f =
+    using release_upload_buffer (create_upload_buffer device ~size)
+      (fun upload ->
+        write_upload_buffer upload data;
+        f upload)
+  in
+  let@ source_upload = with_upload (words 20 0 30 0) 16 in
+  let@ frag_upload = with_upload (words 0 103 0 0) 16 in
+  let@ tint_upload = with_upload (packed_bytes (Bytes.make 4 '\255')) 4 in
+  let index_bytes = Bytes.create 8 in
+  List.iteri
+    (fun i n -> Bytes.set_uint16_ne index_bytes (2 * i) n)
+    [ 0; 1; 2; 0 ];
+  let@ index_upload = with_upload (packed_bytes index_bytes) 8 in
+  let@ indices =
+    using release_buffer (create_index_buffer device ~format:Uint16 ~size:8)
+  in
+  let@ texture =
+    using release_texture (create_sampled_texture device ~w:1 ~h:1)
+  in
+  let@ sampler =
+    using release_sampler (create_sampler device ~filter:Nearest)
+  in
+  let@ compute =
+    using Compute.release_pipeline
+      (Compute.create_pipeline device ~format:Spirv ~threads:(4, 1, 1)
+         ~read_only_buffers:1 ~read_write_buffers:1 ~uniform_buffers:1
+         (shader_code "storage.comp.spv"))
+  in
+  let vertex_code = shader_code "storage.vert.spv" in
+  invalid (fun () ->
+      Storage.create_shader device ~stage:Vertex ~format:Spirv
+        ~storage_buffers:9 vertex_code);
+  let@ vertex =
+    using release_shader
+      (Storage.create_shader device ~stage:Vertex ~format:Spirv
+         ~storage_buffers:1 vertex_code)
+  in
+  let@ fragment =
+    using release_shader
+      (Storage.create_shader device ~stage:Fragment ~format:Spirv ~samplers:1
+         ~storage_buffers:1
+         (shader_code "storage.frag.spv"))
+  in
+  using Renderer.destroy (Renderer.create_gpu_offscreen ~device context)
+    (fun renderer ->
+      invalid (fun () ->
+          Renderer.create_gpu_render_state renderer ~draw:Textured ~fragment));
+  let format = Rgba8_unorm in
+  let with_target f =
+    using release_texture
+      (create_texture device ~format ~usage:Color_target ~w:2 ~h:2)
+      f
+  in
+  let@ target = with_target in
+  let@ indexed = with_target in
+  let@ pipeline =
+    using release_graphics_pipeline
+      (create_graphics_pipeline device ~format ~vertex ~fragment
+         ~primitive:Triangle_list)
+  in
+  let@ other =
+    using destroy_device
+      (create_device ~driver:(driver device) context (shader_formats device))
+  in
+  let@ foreign = using release_buffer (Storage.create_buffer other ~size:16) in
+  let clear = Color.rgb 0 0 0 in
+  let bind pass =
+    bind_graphics_pipeline pass pipeline;
+    bind_samplers pass ~stage:Fragment [| (texture, sampler) |];
+    Storage.bind_buffers pass ~stage:Vertex [| shared |];
+    Storage.bind_buffers pass ~stage:Fragment [| fragment_data |]
+  in
+  submit_gpu device (fun commands ->
+      with_copy_pass commands (fun pass ->
+          upload_to_buffer pass ~src:source_upload ~dst:source ~size:16;
+          upload_to_buffer pass ~src:frag_upload ~dst:fragment_data ~size:16;
+          upload_to_buffer pass ~src:index_upload ~dst:indices ~size:8;
+          upload_to_texture pass ~src:tint_upload ~dst:texture);
+      Compute.push_uniform_data commands ~slot:0 (words 1 1 0 0);
+      Compute.dispatch commands compute ~reads:[| source |]
+        ~writes:[| Compute.{ buffer = compute_view; cycle = false } |]
+        ~groups:(1, 1, 1);
+      with_color_pass commands ~target ~load:(Clear clear) (fun pass ->
+          invalid (fun () ->
+              Storage.bind_buffers pass ~stage:Vertex [| shared |]);
+          bind_graphics_pipeline pass pipeline;
+          bind_samplers pass ~stage:Fragment [| (texture, sampler) |];
+          invalid (fun () ->
+              Storage.bind_buffers ~first_slot:1 pass ~stage:Vertex [| shared |]);
+          invalid (fun () ->
+              Storage.bind_buffers pass ~stage:Vertex [| foreign |]);
+          invalid (fun () -> draw_primitives pass ~vertices:3);
+          Storage.bind_buffers pass ~stage:Vertex [| shared |];
+          invalid (fun () -> draw_primitives pass ~vertices:3);
+          Storage.bind_buffers pass ~stage:Fragment [| stale |];
+          release_buffer stale;
+          invalid (fun () -> draw_primitives pass ~vertices:3);
+          Storage.bind_buffers pass ~stage:Fragment [| fragment_data |];
+          Gc.full_major ();
+          draw_primitives pass ~vertices:3);
+      with_color_pass commands ~target:indexed ~load:(Clear clear) (fun pass ->
+          bind pass;
+          bind_graphics_pipeline pass pipeline;
+          bind_samplers pass ~stage:Fragment [| (texture, sampler) |];
+          bind_index_buffer pass indices;
+          invalid (fun () -> draw_indexed_primitives pass ~indices:3);
+          Storage.bind_buffers pass ~stage:Vertex [| shared |];
+          Storage.bind_buffers pass ~stage:Fragment [| fragment_data |];
+          draw_indexed_primitives pass ~indices:3);
+      release_buffer compute_view;
+      with_color_pass commands ~target ~load:Load (fun pass ->
+          bind_graphics_pipeline pass pipeline;
+          invalid (fun () ->
+              Storage.bind_buffers pass ~stage:Vertex [| shared |])));
+  let expected = Color.rgb 61 103 91 in
+  check
+    (color_target_matches device target expected ~tolerance:1)
+    "Graphics shaders read compute results and fragment storage directly";
+  check
+    (color_target_matches device indexed expected ~tolerance:1)
+    "Indexed drawing also reads shader storage"
+
 let triangle_vertex device =
   Gpu.create_shader device ~stage:Vertex ~format:Spirv
     (shader_code "triangle.vert.spv")
@@ -3346,6 +3485,7 @@ let () =
           if List.mem Gpu.Spirv (Gpu.shader_formats device) then (
             shader_checks device;
             compute_buffers device context;
+            graphics_storage device context;
             offscreen_rendering device;
             depth_rendering device;
             stencil_rendering device;

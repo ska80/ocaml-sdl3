@@ -163,6 +163,8 @@ CAMLprim value osdl_renderer_create_gpu_render_state(value samplers, value rende
     CAMLparam4(samplers, renderer, draw, fragment);
     CAMLlocal4(cell, state, pairs, pin);
 
+    if (Int_val(Field(fragment, GPU_SHADER_STORAGE_BUFFERS)))
+        caml_invalid_argument("GPU renderer states cannot bind storage buffers");
     mlsize_t count = Is_long(samplers) ? 0 : Wosize_val(Some_val(samplers));
     if (count + (Int_val(draw) == OSDL_STATE_TEXTURED) !=
         (mlsize_t)Int_val(Field(fragment, GPU_SHADER_SAMPLERS)))

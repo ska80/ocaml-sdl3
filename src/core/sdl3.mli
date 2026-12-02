@@ -731,7 +731,7 @@ module Gpu : sig
       For SPIR-V, use sets 0 and 1 for vertex samplers and uniforms. Use sets 2
       and 3 for fragment samplers and uniforms. For the other formats, follow
       the layout in SDL's [SDL_CreateGPUShader] documentation. The binding does
-      not inspect the code. Do not use storage resources. *)
+      not inspect the code. Use {!Storage.create_shader} for storage buffers. *)
 
   val release_shader : 'stage shader -> unit
   (** Release the shader. Destroy any custom render states that use it first.
@@ -1149,9 +1149,9 @@ module Gpu : sig
 
   val bind_graphics_pipeline : render_pass -> graphics_pipeline -> unit
   (** Bind a live pipeline that matches the pass's device, ordered color
-      formats, sample count, and depth target, if present. Bind the vertex
-      buffer and sampler slots that the pipeline needs after each call. Uniform
-      data stays in the command buffer. *)
+      formats, sample count, and depth target, if present. Bind the vertex data,
+      samplers, and storage buffers that the pipeline needs after each call.
+      Uniform data stays in the command buffer. *)
 
   val bind_samplers :
     ?first_slot:int ->
@@ -1803,6 +1803,50 @@ module Gpu : sig
         writable buffer cannot also appear in [reads] or another write slot.
         Each group count is in [1, 65535]. The shader must keep its accesses
         inside the buffers and synchronize accesses within the dispatch. *)
+  end
+
+  module Storage : sig
+    (** Read a GPU storage buffer from a vertex or fragment shader. A shared
+        buffer can also receive writes from a compute shader. *)
+
+    type shared
+
+    val create_buffer : device -> size:int -> shared buffer
+    (** Allocate a buffer for graphics reads and compute reads and writes. Use
+        the same byte-size rules as {!Gpu.create_vertex_buffer}. Release it with
+        {!Gpu.release_buffer}. *)
+
+    val as_compute : shared buffer -> Compute.storage buffer
+    (** Use the same buffer in a compute dispatch without a copy or a new
+        handle. Releasing either view closes both. *)
+
+    val create_shader :
+      device ->
+      stage:'stage shader_stage ->
+      format:shader_format ->
+      ?entrypoint:string ->
+      ?samplers:int ->
+      ?uniform_buffers:int ->
+      storage_buffers:int ->
+      string ->
+      'stage shader
+    (** Like {!Gpu.create_shader}, with zero to eight read-only storage buffers
+        in the declared stage. For SPIR-V put them after the sampler bindings in
+        set 0 for a vertex shader or set 2 for a fragment shader. Follow SDL's
+        layout for other formats. Do not use storage textures. A fragment shader
+        with storage buffers cannot be used in a custom [Renderer] state. *)
+
+    val bind_buffers :
+      ?first_slot:int ->
+      render_pass ->
+      stage:'stage shader_stage ->
+      shared buffer array ->
+      unit
+    (** Select storage buffers for consecutive slots of the bound pipeline. The
+        first slot defaults to zero. Supply a live buffer from the pass's device
+        for each declared slot before drawing. Rebind them after changing the
+        pipeline. The draw reads the current storage, and the shader must keep
+        its accesses inside each buffer. *)
   end
 end
 

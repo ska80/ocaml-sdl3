@@ -27,8 +27,8 @@ A uniform block holds values that stay constant for a draw. A sampler tells the 
 pixels from an image.
 
 Use `Gpu.create_shader` to load vertex and fragment code. Declare how many uniform blocks and
-texture-sampler pairs each shader uses. Both counts default to zero. Graphics shaders cannot use
-storage resources in this binding. [Compute shaders](#run-a-compute-shader) can use storage buffers.
+texture-sampler pairs each shader uses. Both counts default to zero. Use `Gpu.Storage.create_shader`
+if your shader [reads storage buffers](#read-storage-while-drawing).
 
 A graphics pipeline pairs the shaders with the drawing state. Use `Gpu.create_graphics_pipeline` to
 select a target format without a window claim. `Gpu.create_swapchain_pipeline` selects the claim's
@@ -142,8 +142,43 @@ Draw with the vertex buffer in a later pass. To read results on the CPU, use the
 fence calls as for other buffers. Release the compute pipeline with `Gpu.Compute.release_pipeline`
 and the storage buffers with `Gpu.release_buffer` before you destroy the device.
 
-This API supports direct dispatch and storage buffers only. It does not support compute textures,
-indirect dispatch, or binding storage buffers in graphics shaders.
+This API supports direct dispatch and storage buffers only. It does not support compute textures or
+indirect dispatch.
+
+## Read storage while drawing
+
+Use `Gpu.Storage.create_buffer` if a vertex or fragment shader needs to read a buffer. A compute
+shader can write the same buffer through `Gpu.Storage.as_compute`. This uses the same GPU storage
+without a copy. Pack the data in `std140` layout for both shaders.
+
+Load the vertex or fragment code with `Gpu.Storage.create_shader`. Declare its read-only storage
+buffer count. With SPIR-V, put the storage buffers after the samplers, in set 0 for the vertex
+shader or set 2 for the fragment shader. The [vertex](../test/gpu/shaders/storage.vert) and
+[fragment](../test/gpu/shaders/storage.frag) test shaders show both sets.
+
+Record the compute dispatch before the draw. If you use separate command buffers, submit the compute
+buffer first. Use `Storage.bind_buffers` with `~stage:Vertex` or `~stage:Fragment`. This example
+uses one vertex storage buffer and no other draw bindings:
+
+```ocaml
+let compute_into_storage commands pipeline ~input ~shared ~uniforms ~groups =
+  let open Sdl3.Gpu in
+  Compute.push_uniform_data commands ~slot:0 uniforms;
+  Compute.dispatch commands pipeline ~reads:[| input |]
+    ~writes:[| Compute.{ buffer = Storage.as_compute shared; cycle = false } |]
+    ~groups
+
+let draw_from_storage pass pipeline shared =
+  let open Sdl3.Gpu in
+  bind_graphics_pipeline pass pipeline;
+  Storage.bind_buffers pass ~stage:Vertex [| shared |];
+  draw_primitives pass ~vertices:3
+```
+
+Rebind the storage slots after you change pipelines. Release the shared buffer with
+`Gpu.release_buffer`. Releasing either view closes both. Storage reads use direct `Gpu` passes, not
+custom `Renderer` states. Use `Gpu.copy_buffer` if your draw needs a vertex or index buffer instead
+of storage bindings.
 
 ## Set uniforms and bind textures
 

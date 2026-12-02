@@ -186,7 +186,9 @@ texture target.
 
 The compute tests chain two dispatches in one command buffer. They change a uniform between the
 dispatches and compare the result bytes. They also copy part of the result to a vertex buffer and
-check that the bytes outside the copy stay unchanged.
+check that the bytes outside the copy stay unchanged. Graphics storage tests draw from a
+compute-written buffer without a copy. They check vertex and fragment slots alongside samplers,
+indexed drawing, and the use of a closed buffer.
 
 The transfer tests use the public `Gpu` API in native code and bytecode. They do not need shaders.
 Upload tests cover packed and padded rectangles, partial mip updates, and cancellation. They compare

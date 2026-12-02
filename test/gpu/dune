@@ -14,6 +14,8 @@
   shaders/depth.vert.spv
   shaders/outputs.frag.spv
   shaders/storage.comp.spv
+  shaders/storage.vert.spv
+  shaders/storage.frag.spv
   shaders/instanced.vert.spv
   shaders/renderer_effect.frag.spv
   shaders/renderer_fill.frag.spv

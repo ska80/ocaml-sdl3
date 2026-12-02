@@ -1292,6 +1292,34 @@ module Gpu = struct
       groups:int * int * int ->
       unit = "osdl_gpu_dispatch_compute"
   end
+
+  module Storage = struct
+    type shared
+
+    external create_buffer : device -> size:int -> shared buffer
+      = "osdl_gpu_create_shared_storage_buffer"
+
+    external as_compute : shared buffer -> Compute.storage buffer = "%identity"
+
+    external create_shader :
+      device ->
+      stage:'stage shader_stage ->
+      format:shader_format ->
+      ?entrypoint:string ->
+      ?samplers:int ->
+      ?uniform_buffers:int ->
+      storage_buffers:int ->
+      string ->
+      'stage shader
+      = "osdl_gpu_create_storage_shader_byte" "osdl_gpu_create_storage_shader"
+
+    external bind_buffers :
+      ?first_slot:int ->
+      render_pass ->
+      stage:'stage shader_stage ->
+      shared buffer array ->
+      unit = "osdl_gpu_bind_storage_buffers"
+  end
 end
 
 type +'access texture

@@ -279,6 +279,14 @@ CAMLprim value osdl_gpu_create_storage_buffer(value device, value size) {
         SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 0);
 }
 
+CAMLprim value osdl_gpu_create_shared_storage_buffer(value device, value size) {
+    return osdl_gpu_create_buffer(device, size,
+                                  SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ |
+                                      SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
+                                      SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,
+                                  0);
+}
+
 CAMLprim value osdl_gpu_release_buffer(value buffer) {
     SDL_GPUBuffer* ptr = osdl_take(buffer);
     if (ptr) SDL_ReleaseGPUBuffer(osdl_gpu_parent_device(buffer), ptr);
@@ -842,8 +850,8 @@ static osdl_gpu_shader_code osdl_gpu_shader_source(SDL_GPUDevice* device, value 
     return (osdl_gpu_shader_code){flags, name, (const Uint8*)String_val(code), size};
 }
 
-CAMLprim value osdl_gpu_create_shader(value device, value stage, value format, value entrypoint,
-                                      value samplers, value uniforms, value code) {
+static value osdl_gpu_make_shader(value device, value stage, value format, value entrypoint,
+                                  value samplers, value uniforms, int storage_count, value code) {
     CAMLparam5(device, stage, format, entrypoint, samplers);
     CAMLxparam2(uniforms, code);
     CAMLlocal2(cell, handle);
@@ -856,7 +864,8 @@ CAMLprim value osdl_gpu_create_shader(value device, value stage, value format, v
     osdl_gpu_shader_cell* native = Data_custom_val(cell);
     native->renderer_count       = 0;
     native->deferred_release     = NULL;
-    handle = caml_alloc_4(0, cell, device, Val_int(sampler_count), Val_int(uniform_count));
+    handle = caml_alloc_5(0, cell, device, Val_int(sampler_count), Val_int(uniform_count),
+                          Val_int(storage_count));
 
     static const SDL_GPUShaderStage stages[] = {
         [GPU_VERTEX]   = SDL_GPU_SHADERSTAGE_VERTEX,
@@ -872,15 +881,37 @@ CAMLprim value osdl_gpu_create_shader(value device, value stage, value format, v
         .format              = source.format,
         .stage               = stages[Int_val(stage)],
         .num_samplers        = (Uint32)sampler_count,
+        .num_storage_buffers = (Uint32)storage_count,
         .num_uniform_buffers = (Uint32)uniform_count,
     };
     SDL_GPUShader* shader = SDL_CreateGPUShader(d, &info);
     CAMLreturn(osdl_publish(handle, shader, "SDL_CreateGPUShader"));
 }
 
+CAMLprim value osdl_gpu_create_shader(value device, value stage, value format, value entrypoint,
+                                      value samplers, value uniforms, value code) {
+    return osdl_gpu_make_shader(device, stage, format, entrypoint, samplers, uniforms, 0, code);
+}
+
 CAMLprim value osdl_gpu_create_shader_byte(value* argv, int argc) {
     (void)argc;
     return osdl_gpu_create_shader(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6]);
+}
+
+CAMLprim value osdl_gpu_create_storage_shader(value device, value stage, value format,
+                                              value entrypoint, value samplers, value uniforms,
+                                              value storage_buffers, value code) {
+    intnat count = Long_val(storage_buffers);
+    if (count < 0 || count > GPU_MAX_STORAGE_BUFFERS)
+        caml_invalid_argument("GPU shader storage buffer count must be in [0, 8]");
+    return osdl_gpu_make_shader(device, stage, format, entrypoint, samplers, uniforms, (int)count,
+                                code);
+}
+
+CAMLprim value osdl_gpu_create_storage_shader_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_create_storage_shader(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5],
+                                          argv[6], argv[7]);
 }
 
 CAMLprim value osdl_gpu_release_shader(value shader) {
@@ -903,6 +934,9 @@ enum {
     GPU_PIPELINE_UNIFORM_MASK,
     GPU_PIPELINE_DEPTH_FORMAT,
     GPU_PIPELINE_SAMPLES,
+    GPU_PIPELINE_VERTEX_STORAGE,
+    GPU_PIPELINE_FRAGMENT_STORAGE,
+    GPU_PIPELINE_FIELDS,
     GPU_MAX_VERTEX_ATTRIBUTES = 16,
     GPU_MAX_VERTEX_BUFFERS    = 16,
 };
@@ -1171,9 +1205,18 @@ static value osdl_gpu_make_pipeline(value layout, value layouts, value device, v
     unsigned vertex_uniforms   = (1u << Int_val(Field(vertex, GPU_SHADER_UNIFORMS))) - 1;
     unsigned fragment_uniforms = (1u << Int_val(Field(fragment, GPU_SHADER_UNIFORMS))) - 1;
     unsigned mask              = vertex_uniforms | (fragment_uniforms << GPU_MAX_UNIFORMS);
-    pipeline = caml_alloc_9(0, cell, device, formats, strides, Field(vertex, GPU_SHADER_SAMPLERS),
-                            Field(fragment, GPU_SHADER_SAMPLERS), Val_int(mask), Val_unit,
-                            Val_int(samples));
+    pipeline                              = caml_alloc_small(GPU_PIPELINE_FIELDS, 0);
+    Field(pipeline, 0)                    = cell;
+    Field(pipeline, 1)                    = device;
+    Field(pipeline, GPU_PIPELINE_FORMAT)  = formats;
+    Field(pipeline, GPU_PIPELINE_LAYOUTS) = strides;
+    Field(pipeline, GPU_PIPELINE_VERTEX_SAMPLERS)   = Field(vertex, GPU_SHADER_SAMPLERS);
+    Field(pipeline, GPU_PIPELINE_FRAGMENT_SAMPLERS) = Field(fragment, GPU_SHADER_SAMPLERS);
+    Field(pipeline, GPU_PIPELINE_UNIFORM_MASK)      = Val_int(mask);
+    Field(pipeline, GPU_PIPELINE_DEPTH_FORMAT)      = Val_unit;
+    Field(pipeline, GPU_PIPELINE_SAMPLES)           = Val_int(samples);
+    Field(pipeline, GPU_PIPELINE_VERTEX_STORAGE)    = Field(vertex, GPU_SHADER_STORAGE_BUFFERS);
+    Field(pipeline, GPU_PIPELINE_FRAGMENT_STORAGE)  = Field(fragment, GPU_SHADER_STORAGE_BUFFERS);
 
     /* Sdl3.Gpu.primitive constructor order. */
     static const SDL_GPUPrimitiveType primitives[] = {
@@ -2717,14 +2760,20 @@ static bool osdl_gpu_color_formats_match(value a, value b) {
 
 enum { GPU_SLOT_BUFFER, GPU_SLOT_OFFSET, GPU_SLOT_AVAILABLE, GPU_SLOT_FIELDS };
 
+static mlsize_t osdl_gpu_pipeline_sampler_count(value pipeline) {
+    return Int_val(Field(pipeline, GPU_PIPELINE_VERTEX_SAMPLERS)) +
+           Int_val(Field(pipeline, GPU_PIPELINE_FRAGMENT_SAMPLERS));
+}
+
 CAMLprim value osdl_gpu_bind_graphics_pipeline(value pass, value pipeline) {
     CAMLparam2(pass, pipeline);
     CAMLlocal2(slots, vertices);
 
-    mlsize_t count = Int_val(Field(pipeline, GPU_PIPELINE_VERTEX_SAMPLERS)) +
-                     Int_val(Field(pipeline, GPU_PIPELINE_FRAGMENT_SAMPLERS));
+    mlsize_t count = osdl_gpu_pipeline_sampler_count(pipeline) +
+                     Int_val(Field(pipeline, GPU_PIPELINE_VERTEX_STORAGE)) +
+                     Int_val(Field(pipeline, GPU_PIPELINE_FRAGMENT_STORAGE));
     mlsize_t fields = GPU_SLOT_FIELDS * Wosize_val(Field(pipeline, GPU_PIPELINE_LAYOUTS));
-    slots           = Field(pass, GPU_PASS_SAMPLERS);
+    slots           = Field(pass, GPU_PASS_RESOURCE_BINDINGS);
     if (Is_long(slots) || Wosize_val(slots) != count) slots = caml_alloc_tuple(count);
     vertices = Field(pass, GPU_PASS_VERTEX_BINDINGS);
     if (Is_long(vertices) || Wosize_val(vertices) != fields) vertices = caml_alloc_tuple(fields);
@@ -2751,14 +2800,14 @@ CAMLprim value osdl_gpu_bind_graphics_pipeline(value pass, value pipeline) {
 
     SDL_BindGPUGraphicsPipeline(p, ptr);
     Store_field(pass, GPU_PASS_PIPELINE, pipeline);
-    /* Rebind vertex data and samplers against the current pipeline. */
+    /* Rebind vertex data and resources against the current pipeline. */
     for (mlsize_t i = 0; i < fields; ++i)
         Store_field(vertices, i, Val_unit);
     Store_field(pass, GPU_PASS_VERTEX_BINDINGS, vertices);
     Store_field(pass, GPU_PASS_VERTEX_DIRTY, Val_true);
     for (mlsize_t i = 0; i < count; ++i)
         Store_field(slots, i, Val_unit);
-    Store_field(pass, GPU_PASS_SAMPLERS, slots);
+    Store_field(pass, GPU_PASS_RESOURCE_BINDINGS, slots);
     CAMLreturn(Val_unit);
 }
 
@@ -2821,12 +2870,43 @@ CAMLprim value osdl_gpu_bind_samplers(value first_slot, value pass, value stage,
         SDL_BindGPUFragmentSamplers(p, (Uint32)start, native, (Uint32)count);
 
     /* Keep the pairs, not the caller's mutable array. */
-    value    slots = Field(pass, GPU_PASS_SAMPLERS);
+    value    slots = Field(pass, GPU_PASS_RESOURCE_BINDINGS);
     mlsize_t base  = vertex ? 0 : Int_val(Field(pipeline, GPU_PIPELINE_VERTEX_SAMPLERS));
     for (mlsize_t i = 0; i < count; ++i) {
         Store_field(slots, base + start + i, pairs[i]);
         osdl_gpu_record_texture_read(osdl_parent(pass), Field(pairs[i], 0));
     }
+    return Val_unit;
+}
+
+CAMLprim value osdl_gpu_bind_storage_buffers(value first_slot, value pass, value stage,
+                                             value bindings) {
+    osdl_live(pass);
+    value pipeline = osdl_gpu_bound_pipeline(pass);
+    bool  vertex   = Int_val(stage) == GPU_VERTEX;
+    int   limit    = Int_val(
+        Field(pipeline, vertex ? GPU_PIPELINE_VERTEX_STORAGE : GPU_PIPELINE_FRAGMENT_STORAGE));
+    intnat   start = Is_long(first_slot) ? 0 : Long_val(Some_val(first_slot));
+    mlsize_t count = Wosize_val(bindings);
+    if (start < 0 || start > limit || count > (mlsize_t)(limit - start))
+        caml_invalid_argument("Storage bindings must fit in the GPU shader's declared slots");
+    if (!count) return Val_unit;
+
+    value device = osdl_gpu_pass_device(pass);
+    value buffers[GPU_MAX_STORAGE_BUFFERS];
+    for (mlsize_t i = 0; i < count; ++i) {
+        value buffer = Field(bindings, i);
+        osdl_live(buffer);
+        if (osdl_parent(buffer) != device)
+            caml_invalid_argument("Use storage buffers from the render pass's GPU device");
+        buffers[i] = buffer;
+    }
+    /* Storage slots follow all the sampler slots. The draw binds the current backing. */
+    value    slots = Field(pass, GPU_PASS_RESOURCE_BINDINGS);
+    mlsize_t base  = osdl_gpu_pipeline_sampler_count(pipeline);
+    if (!vertex) base += Int_val(Field(pipeline, GPU_PIPELINE_VERTEX_STORAGE));
+    for (mlsize_t i = 0; i < count; ++i)
+        Store_field(slots, base + start + i, buffers[i]);
     return Val_unit;
 }
 
@@ -2921,7 +3001,7 @@ static Uint32 osdl_gpu_draw_count(value v) {
     return n;
 }
 
-static value osdl_gpu_draw_layouts(value pass) {
+static value osdl_gpu_draw_pipeline(value pass) {
     value pipeline = osdl_gpu_bound_pipeline(pass);
     int   required = Int_val(Field(pipeline, GPU_PIPELINE_UNIFORM_MASK));
     if (required) {
@@ -2930,17 +3010,38 @@ static value osdl_gpu_draw_layouts(value pass) {
             caml_invalid_argument("Push data for every declared GPU uniform slot before drawing");
     }
 
-    value slots = Field(pass, GPU_PASS_SAMPLERS);
+    value slots = Field(pass, GPU_PASS_RESOURCE_BINDINGS);
     if (Is_block(slots)) {
-        for (mlsize_t i = 0; i < Wosize_val(slots); ++i) {
+        mlsize_t samplers = osdl_gpu_pipeline_sampler_count(pipeline);
+        for (mlsize_t i = 0; i < samplers; ++i) {
             value pair = Field(slots, i);
             if (pair == Val_unit || !osdl_gpu_texture_valid(Field(pair, 0)) ||
                 !osdl_cell_val(Field(pair, 1))->ptr)
                 caml_invalid_argument(
                     "Bind a live texture and sampler to each slot before drawing");
         }
+        for (mlsize_t i = samplers; i < Wosize_val(slots); ++i) {
+            value buffer = Field(slots, i);
+            if (buffer == Val_unit || !osdl_cell_val(buffer)->ptr)
+                caml_invalid_argument("Bind a live buffer to each GPU storage slot before drawing");
+        }
     }
-    return Field(pipeline, GPU_PIPELINE_LAYOUTS);
+    return pipeline;
+}
+
+static void osdl_gpu_draw_storage(SDL_GPURenderPass* ptr, value pass, value pipeline) {
+    Uint32 vertex   = Int_val(Field(pipeline, GPU_PIPELINE_VERTEX_STORAGE));
+    Uint32 fragment = Int_val(Field(pipeline, GPU_PIPELINE_FRAGMENT_STORAGE));
+    if (!(vertex + fragment)) return;
+
+    value          slots = Field(pass, GPU_PASS_RESOURCE_BINDINGS);
+    mlsize_t       base  = osdl_gpu_pipeline_sampler_count(pipeline);
+    SDL_GPUBuffer* buffers[2 * GPU_MAX_STORAGE_BUFFERS];
+    for (Uint32 i = 0; i < vertex + fragment; ++i)
+        buffers[i] = osdl_cell_val(Field(slots, base + i))->ptr;
+    /* A copy in another command buffer can have cycled storage since selection. */
+    if (vertex) SDL_BindGPUVertexStorageBuffers(ptr, 0, buffers, vertex);
+    if (fragment) SDL_BindGPUFragmentStorageBuffers(ptr, 0, buffers + vertex, fragment);
 }
 
 static void osdl_gpu_draw_vertices(SDL_GPURenderPass* ptr, value pass, value layouts,
@@ -2992,10 +3093,11 @@ static void osdl_gpu_draw_vertices(SDL_GPURenderPass* ptr, value pass, value lay
 
 CAMLprim value osdl_gpu_draw_primitives(value instances, value pass, value vertices) {
     SDL_GPURenderPass* p       = osdl_live(pass);
-    value              layouts = osdl_gpu_draw_layouts(pass);
+    value              pipeline = osdl_gpu_draw_pipeline(pass);
     Uint32             count   = osdl_gpu_draw_count(vertices);
     Uint32             reps    = Is_long(instances) ? 1 : osdl_gpu_draw_count(Some_val(instances));
-    osdl_gpu_draw_vertices(p, pass, layouts, count, reps);
+    osdl_gpu_draw_vertices(p, pass, Field(pipeline, GPU_PIPELINE_LAYOUTS), count, reps);
+    osdl_gpu_draw_storage(p, pass, pipeline);
 
     SDL_DrawGPUPrimitives(p, count, reps, 0, 0);
     return Val_unit;
@@ -3004,14 +3106,15 @@ CAMLprim value osdl_gpu_draw_primitives(value instances, value pass, value verti
 CAMLprim value osdl_gpu_draw_indexed_primitives(value instances, value first_index, value pass,
                                                 value indices) {
     SDL_GPURenderPass* p       = osdl_live(pass);
-    value              layouts = osdl_gpu_draw_layouts(pass);
+    value              pipeline = osdl_gpu_draw_pipeline(pass);
     Uint32             count   = osdl_gpu_draw_count(indices);
     Uint32             reps    = Is_long(instances) ? 1 : osdl_gpu_draw_count(Some_val(instances));
     Uint32             first   = osdl_gpu_offset(first_index);
     osdl_gpu_bound(pass, GPU_PASS_INDEX_BUFFER, "Bind a live GPU index buffer before drawing");
     if (!osdl_gpu_range_fits(first, count, Long_val(Field(pass, GPU_PASS_INDEX_COUNT))))
         caml_invalid_argument("The draw exceeds the GPU index buffer");
-    osdl_gpu_draw_vertices(p, pass, layouts, 1, reps);
+    osdl_gpu_draw_vertices(p, pass, Field(pipeline, GPU_PIPELINE_LAYOUTS), 1, reps);
+    osdl_gpu_draw_storage(p, pass, pipeline);
 
     SDL_DrawGPUIndexedPrimitives(p, count, reps, first, 0, 0);
     return Val_unit;
@@ -3041,7 +3144,7 @@ CAMLprim value osdl_gpu_end_render_pass(value pass) {
         Store_field(pass, GPU_PASS_PIPELINE, Val_unit);
         Store_field(pass, GPU_PASS_VERTEX_BINDINGS, Val_unit);
         Store_field(pass, GPU_PASS_INDEX_BUFFER, Val_unit);
-        Store_field(pass, GPU_PASS_SAMPLERS, Val_unit);
+        Store_field(pass, GPU_PASS_RESOURCE_BINDINGS, Val_unit);
     }
     return Val_unit;
 }
