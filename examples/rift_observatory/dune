@@ -1,0 +1,21 @@
+(executable
+ (name rift_observatory)
+ (libraries sdl3)
+ (link_deps
+  (glob_files shaders/*.spv)))
+
+(rule
+ (alias runtest-rift)
+ (package sdl3)
+ (deps
+  (glob_files shaders/*.spv))
+ (action
+  (run
+   %{exe:rift_observatory.exe}
+   --check
+   --width
+   256
+   --height
+   160
+   --particles
+   1024)))

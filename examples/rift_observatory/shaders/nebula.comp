@@ -1,0 +1,27 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define FRAME_SET 2
+#include "frame.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(rgba8, set = 0, binding = 0) uniform readonly image2D flow_field;
+layout(rgba8, set = 1, binding = 0) uniform writeonly image2D nebula;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(nebula);
+    if (any(greaterThanEqual(p, size))) return;
+    vec2 xy = 2.0 * (vec2(p) + 0.5) / vec2(size) - 1.0;
+    float r = length(xy);
+    vec3 f = imageLoad(flow_field, p).rgb;
+    vec3 gas = mix(vec3(0.08, 0.61, 0.71), vec3(0.68, 0.17, 0.55),
+                   smoothstep(0.25, 0.79, f.g + 0.14 * (1.0 - r)));
+    float core = exp(-34.0 * r * r);
+    float wave = 14.0 * (r - frame.pulse.x * 0.91);
+    float pulse = frame.pulse.y * exp(-wave * wave);
+    vec3 color = vec3(0.016, 0.027, 0.071) + gas * 0.90 * f.r
+               + core * vec3(0.60, 0.48, 0.86)
+               + pulse * vec3(0.33, 0.47, 0.71) + f.b * vec3(0.76, 0.86, 1.0);
+    color *= 1.0 - 0.48 * smoothstep(0.76, 1.24, r);
+    imageStore(nebula, p, vec4(color, 1.0));
+}

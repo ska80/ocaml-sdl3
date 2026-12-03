@@ -764,3 +764,9 @@ convert pixels. It reads owned textures, not window images.
 
 The [Aurora Tunnel example](../examples/aurora_tunnel/README.md) draws a twisting tunnel of light
 with one indexed draw per frame.
+
+## Rift Observatory
+
+The [Rift Observatory example](../examples/rift_observatory/README.md) combines compute images,
+indirect dispatch, and shared storage in a 3D scene. Its two modes demonstrate multisampled
+stencil and multiple color targets separately.

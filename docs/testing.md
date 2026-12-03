@@ -208,7 +208,8 @@ done
 ```
 
 The Aurora Tunnel example has a [separate short test](../examples/aurora_tunnel/README.md#run-a-short-test).
-The [Music Player tests](../examples/music_player/README.md#run-the-tests) also include a GPU test.
+The [Rift Observatory test](../examples/rift_observatory/README.md#test-and-capture) checks both
+modes and the indirect workload offscreen. The [Music Player tests](../examples/music_player/README.md#run-the-tests) also include a GPU test.
 
 ## Test GPU text
 

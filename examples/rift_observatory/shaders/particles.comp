@@ -1,0 +1,28 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define FRAME_SET 2
+#include "frame.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(std140, set = 0, binding = 0) readonly buffer Workload { uvec4 counts; } workload;
+struct Spark { vec4 position_light; vec4 tint_size; };
+layout(std140, set = 1, binding = 0) writeonly buffer Sparks { Spark sparks[]; } scene;
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= workload.counts.x) return;
+    vec2 seed = vec2(float(index), float(frame.counts.y));
+    float lane = hash21(seed + 12.0);
+    float age = fract(hash21(seed + 42.0) + frame.eye_time.w * (0.08 + lane * 0.12));
+    float r = 0.14 + 1.83 * pow(age, 0.76);
+    float a = 6.2831853 * hash21(seed + 2.1) + 3.9 * r - frame.eye_time.w * (0.75 + 0.32 * lane);
+    float pulse = frame.pulse.y * exp(-4.1 * abs(r - 1.65 * frame.pulse.x));
+    r += 0.33 * pulse;
+    vec3 p = vec3(r * vec2(cos(a), sin(a)), -0.4 - 1.72 * lane + 0.15 * sin(3.0 * a));
+    float light = (0.26 + 0.39 * pulse) * smoothstep(0.0, 0.12, age)
+                * (1.0 - smoothstep(0.67, 1.0, age));
+    vec3 tint = mix(vec3(0.22, 0.78, 1.0), vec3(1.0, 0.52, 0.18), lane * lane);
+    float size = (0.007 + 0.018 * hash21(seed + 6.3)) * (1.0 + pulse);
+    scene.sparks[index].position_light = vec4(p, light);
+    scene.sparks[index].tint_size = vec4(tint, size);
+}

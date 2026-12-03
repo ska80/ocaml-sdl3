@@ -108,6 +108,8 @@ Each example page has run instructions and a preview:
   batch.
 - [Aurora Tunnel](examples/aurora_tunnel/README.md) draws an interactive tunnel from copies of one
   ring.
+- [Rift Observatory](examples/rift_observatory/README.md) draws a 3D gate with a GPU-generated
+  nebula, sparks, stencil masks, and two display modes.
 - [Music Player](examples/music_player/README.md) plays dropped files and shows the strength of
   the sound from bass to treble.
 

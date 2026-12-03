@@ -1,0 +1,16 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define FRAME_SET 2
+#include "frame.glsl"
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(std140, set = 1, binding = 0) writeonly buffer Groups { uvec4 groups; } indirect;
+layout(std140, set = 1, binding = 1) writeonly buffer Workload { uvec4 counts; } workload;
+
+void main() {
+    uint cap = frame.counts.x;
+    float boost = clamp(0.54 + 0.46 * frame.pulse.y, 0.0, 1.0);
+    uint active_count = clamp(uint(float(cap) * boost), 1u, cap);
+    indirect.groups = uvec4((active_count + 63u) / 64u, 1u, 1u, 0u);
+    workload.counts = uvec4(active_count, 0u, 0u, 0u);
+}
