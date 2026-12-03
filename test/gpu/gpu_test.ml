@@ -440,6 +440,7 @@ let compute_buffers device context =
       ~read_write_buffers ~uniform_buffers ~threads code
   in
   invalid (fun () -> Compute.create_buffer device ~size:2);
+  invalid (fun () -> Compute.create_indirect_buffer device ~size:8);
   invalid (fun () -> make ~read_only_buffers:9 ());
   invalid (fun () -> make ~read_write_buffers:(-1) ());
   invalid (fun () -> make ~uniform_buffers:5 ());
@@ -466,6 +467,19 @@ let compute_buffers device context =
   let@ input = with_storage in
   let@ middle = with_storage in
   let@ output = with_storage in
+  let@ args =
+    using release_buffer (Compute.create_indirect_buffer device ~size:32)
+  in
+  let args_storage = Compute.indirect_as_storage args in
+  let@ args_input =
+    using release_buffer (Compute.create_buffer device ~size:32)
+  in
+  let@ args_upload =
+    using release_upload_buffer (create_upload_buffer device ~size:32)
+  in
+  (* The second padded record becomes (4,1,1), while the first becomes (1,1,1). *)
+  write_upload_buffer args_upload
+    (packed_bytes (bytes 8 (fun i -> if i = 4 then 1 else 0)));
   let vertex_size = size + 16 in
   let@ vertex =
     using release_buffer (create_vertex_buffer device ~size:vertex_size)
@@ -483,11 +497,11 @@ let compute_buffers device context =
   let untouched = Bytes.make vertex_size '\165' in
   write_upload_buffer upload (packed_bytes (bytes words initial));
   write_upload_buffer vertex_upload (packed_bytes untouched);
-  let parameters add =
+  let parameters ?(count = vectors) add =
     packed_bytes
       (bytes 4 (function
         | 0 -> add
-        | 1 -> vectors
+        | 1 -> count
         | _ -> 0))
   in
   let reads = [| input |] in
@@ -508,6 +522,8 @@ let compute_buffers device context =
           invalid (fun () ->
               Compute.push_uniform_data commands ~slot:0 (parameters 5));
           upload_to_buffer pass ~src:upload ~dst:input ~size;
+          upload_to_buffer pass ~src:upload ~dst:output ~size;
+          upload_to_buffer pass ~src:args_upload ~dst:args_input ~size:32;
           upload_to_buffer pass ~src:vertex_upload ~dst:vertex ~size:vertex_size);
       push_uniform_data commands ~stage:Vertex ~slot:0 (parameters 5);
       invalid (fun () -> dispatch commands);
@@ -531,10 +547,32 @@ let compute_buffers device context =
       invalid (fun () ->
           Compute.dispatch commands pipeline ~reads:[| middle |] ~writes ~groups);
       dispatch commands;
+      Compute.push_uniform_data commands ~slot:0 (parameters ~count:2 1);
+      Compute.dispatch commands pipeline ~reads:[| args_input |]
+        ~writes:[| Compute.{ buffer = args_storage; cycle = false } |]
+        ~groups:(1, 1, 1);
       Compute.push_uniform_data commands ~slot:0 (parameters 2);
-      Compute.dispatch commands pipeline ~reads:[| middle |]
-        ~writes:[| Compute.{ buffer = output; cycle = false } |]
-        ~groups;
+      let reads = [| middle |]
+      and writes = [| Compute.{ buffer = output; cycle = false } |] in
+      List.iter
+        (fun offset ->
+          invalid (fun () ->
+              Compute.dispatch_indirect ~offset commands pipeline ~reads ~writes
+                ~args))
+        [ -4; 2; 24 ];
+      invalid (fun () ->
+          Compute.dispatch_indirect ~offset:16 commands pipeline
+            ~reads:[| args_storage |] ~writes ~args);
+      invalid (fun () ->
+          Compute.dispatch_indirect ~offset:16 commands pipeline ~reads
+            ~writes:[| Compute.{ buffer = args_storage; cycle = true } |]
+            ~args);
+      Compute.dispatch_indirect ~offset:16 commands pipeline ~reads ~writes
+        ~args;
+      release_buffer args_storage;
+      invalid (fun () ->
+          Compute.dispatch_indirect ~offset:16 commands pipeline ~reads ~writes
+            ~args);
       with_copy_pass commands (fun pass ->
           invalid (fun () -> copy_buffer pass ~src:output ~dst:output ~size);
           invalid (fun () ->
@@ -555,7 +593,7 @@ let compute_buffers device context =
   let result = bytes words second in
   check
     (gpu_buffer_matches device output (Bytes.to_string result))
-    "A later dispatch reads earlier writes and uses the new uniform";
+    "Indirect dispatch reads GPU-generated counts at the requested offset";
   Bytes.blit result 16 untouched 16 (size - 16);
   check
     (gpu_buffer_matches device vertex (Bytes.to_string untouched))
@@ -1234,6 +1272,15 @@ let compute_images device =
       (fun i n -> Bytes.set_int32_ne params (4 * i) (Int32.of_int n))
       [ 31; 73; 129; 255 ];
     write_upload_buffer upload (packed_bytes params);
+    let@ args =
+      using release_buffer (Compute.create_indirect_buffer device ~size:12)
+    in
+    let@ args_upload =
+      using release_upload_buffer (create_upload_buffer device ~size:12)
+    in
+    let counts = Bytes.create 12 in
+    List.iteri (fun i n -> Bytes.set_int32_ne counts (4 * i) n) [ 2l; 1l; 1l ];
+    write_upload_buffer args_upload (packed_bytes counts);
     let fill_code = shader_code "image_fill.comp.spv" in
     invalid (fun () ->
         Images.create_pipeline device ~format:Spirv ~threads:(2, 2, 1)
@@ -1278,7 +1325,8 @@ let compute_images device =
         invalid (fun () ->
             begin_render_pass commands ~target:output_texture ~load:Dont_care);
         with_copy_pass commands (fun pass ->
-            upload_to_buffer pass ~src:upload ~dst:paint ~size:16);
+            upload_to_buffer pass ~src:upload ~dst:paint ~size:16;
+            upload_to_buffer pass ~src:args_upload ~dst:args ~size:12);
         invalid (fun () ->
             Images.dispatch commands fill ~read_images:[||] ~write_images:[||]
               ~reads:[| paint |] ~writes:[||] ~groups);
@@ -1289,9 +1337,9 @@ let compute_images device =
             Images.dispatch commands transform ~read_images:[| source |]
               ~write_images:[| Images.write source |]
               ~reads:[||] ~writes:[||] ~groups);
-        Images.dispatch commands transform ~read_images:[| source |]
+        Images.dispatch_indirect commands transform ~read_images:[| source |]
           ~write_images:[| Images.write ~cycle:true output |]
-          ~reads:[||] ~writes:[||] ~groups;
+          ~reads:[||] ~writes:[||] ~args;
         let coords = uniform_coordinates 0.5 0.5 0.5 0.5 in
         with_color_pass commands ~target:rendered
           ~load:(Clear (Color.rgb 0 0 0))

@@ -279,6 +279,16 @@ CAMLprim value osdl_gpu_create_storage_buffer(value device, value size) {
         SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 0);
 }
 
+CAMLprim value osdl_gpu_create_indirect_buffer(value device, value size) {
+    if (osdl_gpu_aligned_size(size) < sizeof(SDL_GPUIndirectDispatchCommand))
+        caml_invalid_argument("The indirect buffer must fit one GPU dispatch command");
+    return osdl_gpu_create_buffer(device, size,
+                                  SDL_GPU_BUFFERUSAGE_INDIRECT |
+                                      SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
+                                      SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,
+                                  0);
+}
+
 CAMLprim value osdl_gpu_create_shared_storage_buffer(value device, value size) {
     return osdl_gpu_create_buffer(device, size,
                                   SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ |
@@ -1652,7 +1662,8 @@ static void osdl_gpu_compute_image_bindings(value device, value reads, mlsize_t 
 }
 
 static value osdl_gpu_dispatch(value buffer, value pipeline, value read_images, value write_images,
-                               value reads, value writes, value groups) {
+                               value reads, value writes, value groups, value args,
+                               value arg_offset) {
     SDL_GPUCommandBuffer*   commands = osdl_gpu_commands_without_pass(buffer);
     SDL_GPUComputePipeline* compute  = osdl_live(pipeline);
     value                   device   = osdl_parent(buffer);
@@ -1676,10 +1687,23 @@ static value osdl_gpu_dispatch(value buffer, value pipeline, value read_images, 
     if ((provided & required) != required)
         caml_invalid_argument("Push data for each declared compute uniform slot before dispatch");
 
-    const char*    limit = "GPU dispatch group counts must be in [1, 65535]";
-    Uint32         x = osdl_gpu_compute_dimension(Field(groups, 0), GPU_MAX_COMPUTE_GROUPS, limit);
-    Uint32         y = osdl_gpu_compute_dimension(Field(groups, 1), GPU_MAX_COMPUTE_GROUPS, limit);
-    Uint32         z = osdl_gpu_compute_dimension(Field(groups, 2), GPU_MAX_COMPUTE_GROUPS, limit);
+    SDL_GPUBufferLocation launch    = {0};
+    Uint32                counts[3] = {0};
+    if (args != Val_unit) {
+        launch.buffer = osdl_live(args);
+        launch.offset = osdl_gpu_offset(arg_offset);
+        if (osdl_parent(args) != device)
+            caml_invalid_argument("Use an indirect buffer from the command buffer's GPU device");
+        if (launch.offset % 4 ||
+            !osdl_gpu_range_fits(launch.offset, sizeof(SDL_GPUIndirectDispatchCommand),
+                                 osdl_gpu_capacity(args)))
+            caml_invalid_argument(
+                "The indirect dispatch must fit the buffer at a four-byte aligned offset");
+    } else {
+        const char* limit = "GPU dispatch group counts must be in [1, 65535]";
+        for (int i = 0; i < 3; ++i)
+            counts[i] = osdl_gpu_compute_dimension(Field(groups, i), GPU_MAX_COMPUTE_GROUPS, limit);
+    }
     SDL_GPUBuffer* input[GPU_MAX_COMPUTE_BUFFERS];
     SDL_GPUStorageBufferReadWriteBinding output[GPU_MAX_COMPUTE_BUFFERS];
     for (mlsize_t i = 0; i < read_count; ++i) {
@@ -1687,6 +1711,9 @@ static value osdl_gpu_dispatch(value buffer, value pipeline, value read_images, 
         input[i]       = osdl_live(resource);
         if (osdl_parent(resource) != device)
             caml_invalid_argument("Use storage buffers from the command buffer's GPU device");
+        if (input[i] == launch.buffer)
+            caml_invalid_argument(
+                "Do not bind the indirect buffer as compute storage in the same dispatch");
     }
     for (mlsize_t i = 0; i < write_count; ++i) {
         /* Gpu.Compute.write_binding: buffer, cycle. */
@@ -1694,6 +1721,9 @@ static value osdl_gpu_dispatch(value buffer, value pipeline, value read_images, 
         SDL_GPUBuffer* dst = osdl_live(resource);
         if (osdl_parent(resource) != device)
             caml_invalid_argument("Use storage buffers from the command buffer's GPU device");
+        if (dst == launch.buffer)
+            caml_invalid_argument(
+                "Do not bind the indirect buffer as compute storage in the same dispatch");
         for (mlsize_t j = 0; j < read_count; ++j)
             if (dst == input[j])
                 caml_invalid_argument(
@@ -1718,26 +1748,55 @@ static value osdl_gpu_dispatch(value buffer, value pipeline, value read_images, 
     SDL_BindGPUComputePipeline(pass, compute);
     if (image_reads) SDL_BindGPUComputeStorageTextures(pass, 0, input_images, (Uint32)image_reads);
     if (read_count) SDL_BindGPUComputeStorageBuffers(pass, 0, input, (Uint32)read_count);
-    SDL_DispatchGPUCompute(pass, x, y, z);
+    if (launch.buffer)
+        SDL_DispatchGPUComputeIndirect(pass, launch.buffer, launch.offset);
+    else
+        SDL_DispatchGPUCompute(pass, counts[0], counts[1], counts[2]);
     SDL_EndGPUComputePass(pass);
     return Val_unit;
 }
 
 CAMLprim value osdl_gpu_dispatch_compute(value buffer, value pipeline, value reads, value writes,
                                          value groups) {
-    return osdl_gpu_dispatch(buffer, pipeline, Val_unit, Val_unit, reads, writes, groups);
+    return osdl_gpu_dispatch(buffer, pipeline, Val_unit, Val_unit, reads, writes, groups, Val_unit,
+                             Val_none);
+}
+
+CAMLprim value osdl_gpu_dispatch_compute_indirect(value offset, value buffer, value pipeline,
+                                                  value reads, value writes, value args) {
+    return osdl_gpu_dispatch(buffer, pipeline, Val_unit, Val_unit, reads, writes, Val_unit, args,
+                             offset);
+}
+
+CAMLprim value osdl_gpu_dispatch_compute_indirect_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_dispatch_compute_indirect(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]);
 }
 
 CAMLprim value osdl_gpu_dispatch_compute_images(value buffer, value pipeline, value read_images,
                                                 value write_images, value reads, value writes,
                                                 value groups) {
-    return osdl_gpu_dispatch(buffer, pipeline, read_images, write_images, reads, writes, groups);
+    return osdl_gpu_dispatch(buffer, pipeline, read_images, write_images, reads, writes, groups,
+                             Val_unit, Val_none);
 }
 
 CAMLprim value osdl_gpu_dispatch_compute_images_byte(value* argv, int argc) {
     (void)argc;
     return osdl_gpu_dispatch_compute_images(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5],
                                             argv[6]);
+}
+
+CAMLprim value osdl_gpu_dispatch_compute_images_indirect(value offset, value buffer, value pipeline,
+                                                         value read_images, value write_images,
+                                                         value reads, value writes, value args) {
+    return osdl_gpu_dispatch(buffer, pipeline, read_images, write_images, reads, writes, Val_unit,
+                             args, offset);
+}
+
+CAMLprim value osdl_gpu_dispatch_compute_images_indirect_byte(value* argv, int argc) {
+    (void)argc;
+    return osdl_gpu_dispatch_compute_images_indirect(argv[0], argv[1], argv[2], argv[3], argv[4],
+                                                     argv[5], argv[6], argv[7]);
 }
 
 /* SDL consumes a command buffer on submission, even if the call fails. */

@@ -184,13 +184,13 @@ bindings and compare pixels before and after a uniform change. They also check q
 state change, state destruction, and resource release. The tests use both a window and a windowless
 texture target.
 
-The compute tests chain two dispatches in one command buffer. They change a uniform between the
-dispatches and compare the result bytes. They also copy part of the result to a vertex buffer and
+The compute tests chain dispatches in one command buffer. They use GPU-written workgroup counts at a
+nonzero offset and check the result bytes. They also copy part of the result to a vertex buffer and
 check that the bytes outside the copy stay unchanged. Graphics storage tests draw from a
 compute-written buffer without a copy. They check vertex and fragment slots alongside samplers,
 indexed drawing, and the use of a closed buffer. Compute image tests fill a texture from a storage
-buffer, read the texture in a second dispatch, then sample the new pixels in a draw. They reject
-attempts to read and write the same image in one dispatch.
+buffer, read the texture in a second dispatch with uploaded counts, then sample the pixels in a
+draw. They reject attempts to read and write the same image in one dispatch.
 
 The transfer tests use the public `Gpu` API in native code and bytecode. They do not need shaders.
 Upload tests cover packed and padded rectangles, partial mip updates, and cancellation. They compare

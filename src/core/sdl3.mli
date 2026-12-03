@@ -1747,6 +1747,9 @@ module Gpu : sig
 
     type storage
 
+    type indirect_dispatch
+    (** Buffer data that supplies the workgroup counts for a dispatch. *)
+
     type pipeline
 
     type write_binding = { buffer : storage buffer; cycle : bool }
@@ -1757,6 +1760,15 @@ module Gpu : sig
     (** Allocate a buffer for compute reads and writes. Use the same byte-size
         rules as {!Gpu.create_vertex_buffer}. Use ordinary GPU copy passes to
         upload or download its bytes. Release it with {!Gpu.release_buffer}. *)
+
+    val create_indirect_buffer : device -> size:int -> indirect_dispatch buffer
+    (** Allocate a buffer for one or more dispatch commands. Follow the size
+        rules of {!Gpu.create_vertex_buffer} and allocate at least 12 bytes.
+        Release it with {!Gpu.release_buffer}. *)
+
+    val indirect_as_storage : indirect_dispatch buffer -> storage buffer
+    (** Use the same buffer as storage, for example to write a command in an
+        earlier dispatch. Releasing either view closes both. *)
 
     val create_pipeline :
       device ->
@@ -1803,6 +1815,21 @@ module Gpu : sig
         writable buffer cannot also appear in [reads] or another write slot.
         Each group count is in [1, 65535]. The shader must keep its accesses
         inside the buffers and synchronize accesses within the dispatch. *)
+
+    val dispatch_indirect :
+      ?offset:int ->
+      command_buffer ->
+      pipeline ->
+      reads:storage buffer array ->
+      writes:write_binding array ->
+      args:indirect_dispatch buffer ->
+      unit
+    (** Like [dispatch], but read the group counts from [args]. The byte offset
+        defaults to zero and must be a multiple of four. At that offset, store
+        three consecutive native-endian unsigned 32-bit counts in X, Y, Z order.
+        Every count must be in [1, 65535]. The binding checks the range of
+        bytes, not their contents. Initialize the command before dispatch. Do
+        not also bind [args] in [reads] or [writes]. *)
 
     module Images : sig
       (** Read and write 2D textures in compute passes. Use separate textures
@@ -1882,6 +1909,20 @@ module Gpu : sig
           for both reading and writing, or in two write slots. Use
           {!Compute.push_uniform_data} for uniform slots. The shader must keep
           its accesses inside the images and buffers. *)
+
+      val dispatch_indirect :
+        ?offset:int ->
+        command_buffer ->
+        pipeline ->
+        read_images:readable image array ->
+        write_images:image_write array ->
+        reads:storage buffer array ->
+        writes:write_binding array ->
+        args:indirect_dispatch buffer ->
+        unit
+      (** Like [dispatch], but read the group counts from [args], as in
+          {!Compute.dispatch_indirect}. The image and buffer binding rules are
+          the same as for direct dispatch. *)
     end
   end
 

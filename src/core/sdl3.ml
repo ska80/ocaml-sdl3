@@ -1257,12 +1257,21 @@ module Gpu = struct
   module Compute = struct
     type storage
 
+    type indirect_dispatch
+
     type pipeline
 
     type write_binding = { buffer : storage buffer; cycle : bool }
 
     external create_buffer : device -> size:int -> storage buffer
       = "osdl_gpu_create_storage_buffer"
+
+    external create_indirect_buffer :
+      device -> size:int -> indirect_dispatch buffer
+      = "osdl_gpu_create_indirect_buffer"
+
+    external indirect_as_storage : indirect_dispatch buffer -> storage buffer
+      = "%identity"
 
     external create_pipeline :
       device ->
@@ -1291,6 +1300,17 @@ module Gpu = struct
       writes:write_binding array ->
       groups:int * int * int ->
       unit = "osdl_gpu_dispatch_compute"
+
+    external dispatch_indirect :
+      ?offset:int ->
+      command_buffer ->
+      pipeline ->
+      reads:storage buffer array ->
+      writes:write_binding array ->
+      args:indirect_dispatch buffer ->
+      unit
+      = "osdl_gpu_dispatch_compute_indirect_byte"
+        "osdl_gpu_dispatch_compute_indirect"
 
     module Images = struct
       type readable
@@ -1352,6 +1372,19 @@ module Gpu = struct
         unit
         = "osdl_gpu_dispatch_compute_images_byte"
           "osdl_gpu_dispatch_compute_images"
+
+      external dispatch_indirect :
+        ?offset:int ->
+        command_buffer ->
+        pipeline ->
+        read_images:readable image array ->
+        write_images:image_write array ->
+        reads:storage buffer array ->
+        writes:write_binding array ->
+        args:indirect_dispatch buffer ->
+        unit
+        = "osdl_gpu_dispatch_compute_images_indirect_byte"
+          "osdl_gpu_dispatch_compute_images_indirect"
     end
   end
 

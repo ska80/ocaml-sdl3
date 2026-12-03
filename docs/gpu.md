@@ -143,7 +143,35 @@ fence calls as for other buffers. Release the compute pipeline with `Gpu.Compute
 and the storage buffers with `Gpu.release_buffer` before you destroy the device.
 
 The functions above use storage buffers. Use `Gpu.Compute.Images` if the shader also needs
-textures. Both paths use direct dispatch only.
+textures. Both APIs can also [dispatch from a GPU buffer](#dispatch-from-a-gpu-buffer).
+
+## Dispatch from a GPU buffer
+
+In an indirect dispatch, the GPU reads the workgroup counts from a buffer. Allocate it with
+`Gpu.Compute.create_indirect_buffer`. Upload the counts or write them in an earlier compute pass
+through `Gpu.Compute.indirect_as_storage`.
+
+Each command starts with three native-endian unsigned 32-bit counts in X, Y, Z order. A shader can
+write an `std140` `uvec4`, with the counts in its first three components. Allocate 16 bytes for such
+a record. Pass its byte offset to `dispatch_indirect`, or omit the offset to start at zero.  The
+offset must be a multiple of four. Keep every count in `[1, 65535]`. The binding checks that the
+command fits the buffer, but does not read its values.
+
+Use a writer pipeline with one local thread, one write slot, and no other bindings. This function
+records the write, then runs the work pipeline with its own storage bindings:
+
+```ocaml
+let dispatch_from_gpu commands ~writer ~work ~args ~reads ~writes =
+  let open Sdl3.Gpu in
+  Compute.dispatch commands writer ~reads:[||]
+    ~writes:[| Compute.{ buffer = Compute.indirect_as_storage args; cycle = false } |]
+    ~groups:(1, 1, 1);
+  Compute.dispatch_indirect commands work ~reads ~writes ~args
+```
+
+The final dispatch reads the argument buffer without a CPU wait. Do not also bind that buffer as
+storage in the same dispatch. For a pipeline with images, use `Gpu.Compute.Images.dispatch_indirect`
+and supply its image bindings. Release the argument buffer with `Gpu.release_buffer`.
 
 ## Run compute on textures
 

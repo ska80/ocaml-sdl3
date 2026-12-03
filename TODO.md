@@ -11,17 +11,6 @@ SDL3_mixer 3.2.6, and SDL3_ttf 3.2.2.
 | 2 | [Comprehensive performance benchmarks](docs/benchmarks.md) | Establish practical rendering limits |
 | 3 | Extended worker-domain image decoding | Background asset loading |
 
-The GPU API supports [optional depth testing and writes](docs/gpu.md#draw-with-depth) for window and
-texture passes. Both single-sample and multisample passes can [mask draws with
-stencil](docs/gpu.md#mask-draws-with-stencil). Multisample passes can [resolve
-color](docs/gpu.md#smooth-triangle-edges) into a texture or directly into a window image. Offscreen
-single-sample passes can [write several color textures](docs/gpu.md#draw-to-several-color-targets)
-at once. [Compute shaders](docs/gpu.md#run-a-compute-shader) can read and write storage buffers.
-Vertex and fragment shaders can [read shared storage](docs/gpu.md#read-storage-while-drawing)
-directly. Use a GPU buffer copy if the draw needs vertex or index buffers. Compute passes can
-also [read and write 2D images](docs/gpu.md#run-compute-on-textures). Indirect dispatch remains
-open.
-
 ## SDL core compatibility follow-ups
 
 - [ ] Recheck scaled `Index8` blits with a color key after SDL fixes the comparison. SDL 3.4.22
