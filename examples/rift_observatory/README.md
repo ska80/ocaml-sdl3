@@ -36,9 +36,9 @@ A compute shader runs on the GPU without drawing. Two compute passes build the n
 first writes the cloud pattern into a storage image, which a compute shader can read. The second
 writes the colors into a texture that the portal can sample.
 
-The pulse changes how many sparks move. A compute shader writes the workgroup count, which tells
-the GPU how many groups of threads to run. The next dispatch reads that count from the GPU buffer.
-The vertex shader reads the spark positions directly from shared storage. It skips inactive sparks.
+The pulse changes how many sparks move. A compute shader writes the workgroup count, which tells the
+GPU how many groups of threads to run. The next dispatch reads that count from the GPU buffer.  The
+vertex shader reads the spark positions directly from shared storage. It skips inactive sparks.
 
 The gate and crystals use depth testing, which lets nearby surfaces hide farther ones. A stencil
 mask marks the opening without writing color. The nebula and sparks draw only inside that mask.
