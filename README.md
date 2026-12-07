@@ -77,7 +77,7 @@ with FFTW.
 ## Use `sdl3` in a Dune project
 
 Declare `sdl3` as a dependency of your application. A pin selects the source of a package. This
-`dune-project` pins `sdl3` to release `0.2.0`:
+`dune-project` pins `sdl3` to release `0.3.0`:
 
 ```lisp
 (lang dune 3.25)
@@ -88,10 +88,10 @@ Declare `sdl3` as a dependency of your application. A pin selects the source of 
  (depends sdl3))
 
 (pin
- (url "git+https://github.com/ska80/ocaml-sdl3.git#0.2.0")
+ (url "git+https://github.com/ska80/ocaml-sdl3.git#0.3.0")
  (package
   (name sdl3)
-  (version 0.2.0)))
+  (version 0.3.0)))
 ```
 
 To use an add-on, declare it as a dependency and pin it to the same release. List the libraries you
