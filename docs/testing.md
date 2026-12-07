@@ -1,7 +1,8 @@
 # Run the tests
 
-Use the library versions listed under [Install from source](../README.md#install-from-source) or
-later. The tests passed on Linux with OCaml 5.5.2 and Dune 3.25.0.
+Use the native SDL versions listed under [Build from source](../README.md#build-from-source) or
+later. Dune builds the OCaml dependencies from `dune.lock`. The tests passed on Linux with OCaml
+5.5.2 and Dune 3.25.0.
 
 ## Run the main suite
 
@@ -54,6 +55,16 @@ The tests also cover tag gain, pause and resume, fades at two input rates, and g
 They move a middle track out of a group and destroy its neighbor. They also read stop notices from
 memory mixes and from SDL's dummy audio thread.
 
+## Build the API documentation
+
+Use Dune to build `odoc`, the API documentation tool. Add the tool's directory to `PATH` for the API
+documentation build:
+
+```sh
+dune tools install odoc
+PATH="$(dirname "$(dune tools which odoc)"):$PATH" dune build @doc
+```
+
 ## Run the resource lifecycle tests
 
 QCheck generates sequences of operations on a context, a memory stream, and a software rendering
@@ -61,11 +72,10 @@ chain. The test tracks which handles must be open. It checks that closing a pare
 using a closed handle raise `Invalid_argument`. It also tests repeated cleanup, failed BMP loads,
 and texture locks whose callbacks raise exceptions.
 
-The main suite includes this test if QCheck is installed. QCheck is an opam test dependency of
-`sdl3`, not a dependency of the installed bindings. From the repository root, run:
+Dune builds QCheck from the lock directory for the main suite. QCheck is a test dependency, not a
+dependency of the installed bindings. To run only this test, use:
 
 ```sh
-opam install qcheck-core
 dune runtest --force test/lifecycle
 ```
 
@@ -84,16 +94,17 @@ AddressSanitizer (ASan) detects invalid memory access. UndefinedBehaviorSanitize
 operations that C does not define, such as an invalid bit shift. The `sanitize` profile adds both
 checks to the C stubs without changing the normal build.
 
-Use an OCaml switch whose C compiler supports both sanitizers. This profile passed on Linux x86-64
-with GCC 14 and Clang 19. From the repository root, run:
+Use a C compiler that supports both sanitizers. This profile passed on Linux x86-64 with GCC 14 and
+Clang 19. From the repository root, run:
 
 ```sh
 ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1 \
-  dune runtest --profile sanitize --build-dir "$PWD/_build/sanitize" --force
+  dune runtest --profile sanitize --build-dir _build-sanitize --force
 ```
 
-If you only have SDL3, add `--only-packages=sdl3`. The shorter flag `-p sdl3` selects the release
-profile instead.
+Use a relative directory name for a custom build directory when package management is enabled.  If
+you only have SDL3, add `--only-packages=sdl3`. Do not use `-p sdl3` here. It selects the release
+profile and disables Dune package management.
 
 The profile links both sanitizer libraries into native and bytecode tests. It does not add checks to
 the installed SDL libraries or the OCaml runtime. The command disables leak detection because the

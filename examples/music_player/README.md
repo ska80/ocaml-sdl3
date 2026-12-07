@@ -11,21 +11,33 @@ player shows the current track's title if SDL_mixer reports one. Otherwise, it s
 
 ## Run the player
 
-Build with SDL3, SDL3_mixer, and SDL3_ttf. The player also needs a Vulkan driver and the `fftw3`
-opam package. FFTW is only a dependency of this example. The player includes its font and compiled
-shaders, which are programs that run on the GPU.
+Install SDL3, SDL3_mixer, SDL3_ttf, and the native FFTW development library. The player also needs a
+Vulkan driver. The example includes its font and compiled shaders, which are programs that run on
+the GPU.
+
+The Music Player has its own [`dune-workspace`](dune-workspace) and
+[`dune.lock/`](dune.lock/lock.dune). Dune builds the OCaml FFTW binding from that lock. The main
+workspace does not need FFTW.
 
 From the repository root, run:
 
 ```sh
-opam install fftw3
-dune exec --profile release ./examples/music_player/music_player.exe
+dune exec --workspace examples/music_player/dune-workspace --profile release \
+  ./examples/music_player/music_player.exe
 ```
 
 To start with files already in the playlist, pass their paths after `--`:
 
 ```sh
-dune exec --profile release ./examples/music_player/music_player.exe -- track1.wav track2.flac
+dune exec --workspace examples/music_player/dune-workspace --profile release \
+  ./examples/music_player/music_player.exe -- track1.wav track2.flac
+```
+
+If you change the example's dependencies, refresh its lock from the repository root:
+
+```sh
+dune pkg lock --workspace examples/music_player/dune-workspace \
+  examples/music_player/dune.lock
 ```
 
 The available music formats depend on your SDL_mixer build.
@@ -40,8 +52,8 @@ The available music formats depend on your SDL_mixer build.
 
 ## Build a standalone Linux bundle
 
-Use this option to run the player on another Linux x86-64 machine without OCaml, opam, or Dune.  Use
-the same build dependencies as in [Run the player](#run-the-player). From the repository root, run:
+Use this option to run the player on another Linux x86-64 machine without OCaml or Dune. Use the
+same build dependencies as in [Run the player](#run-the-player). From the repository root, run:
 
 ```sh
 bash examples/music_player/bundle-linux.sh
@@ -83,11 +95,17 @@ call.
 
 ## Run the tests
 
-`dune runtest examples/music_player` tests the spectrum and the playlist with a dummy audio driver.
+From the repository root, test the spectrum and playlist with a dummy audio driver:
+
+```sh
+dune runtest --workspace examples/music_player/dune-workspace examples/music_player
+```
+
 If your system supports offscreen Vulkan, run the player without a display or speakers:
 
 ```sh
-SDL_VIDEO_DRIVER=offscreen SDL_GPU_DRIVER=vulkan dune build --force @runtest-music-player
+SDL_VIDEO_DRIVER=offscreen SDL_GPU_DRIVER=vulkan \
+  dune build --workspace examples/music_player/dune-workspace --force @runtest-music-player
 ```
 
 This starts the empty player, then starts it with a generated tone. To limit either run yourself,

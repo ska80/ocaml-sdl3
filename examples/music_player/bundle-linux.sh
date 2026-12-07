@@ -15,7 +15,8 @@ source_dir=examples/music_player
 name=music-player-linux-x86_64
 archive=$build_dir/$name.tar.gz
 
-dune build --build-dir "$build_dir" --profile release "$source_dir/music_player.exe"
+dune build --workspace "$source_dir/dune-workspace" --build-dir "$build_dir" \
+  --profile release "$source_dir/music_player.exe"
 
 stage=$(mktemp -d -- "$build_dir/.music-player.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT

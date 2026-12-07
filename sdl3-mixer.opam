@@ -16,6 +16,7 @@ depends: [
   "sdl3" {= version}
   "dune-configurator"
   "conf-pkg-config"
+  "fftw3" {with-dev-setup}
   "odoc" {with-doc}
 ]
 build: [

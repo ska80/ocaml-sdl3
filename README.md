@@ -24,17 +24,21 @@ the event loop and decides when to release resources.
 
 Use the core by itself or add the packages you need. The core does not link to the add-ons.
 
-| Dune library and opam package | OCaml API | What it covers |
+| Dune package | OCaml API | What it covers |
 | --- | --- | --- |
 | `sdl3` | [`Sdl3`](src/core/sdl3.mli) | Windows, input, 2D and GPU drawing, audio streams, and timers |
 | `sdl3-image` | [`Sdl3_image`](src/image/sdl3_image.mli) | Image and animation loading, and PNG and JPEG output |
 | `sdl3-mixer` | [`Sdl3_mixer`](src/mixer/sdl3_mixer.mli) | Playback tracks and mixing to a device or memory |
 | `sdl3-ttf` | [`Sdl3_ttf`](src/ttf/sdl3_ttf.mli) | Fonts, text layout, and drawing to surfaces, renderers, or the GPU |
 
-## Install from source
+## Build from source
 
-Use OCaml 5.4 or later and Dune 3.25 or later. Install a C compiler and `pkg-config`, which finds
-the SDL headers and libraries.
+Use Dune 3.25 or later. If you need Dune, use the [standalone
+installer](https://nightly.dune.build/).  Dune reads `dune.lock` to fetch and build OCaml and the
+project's OCaml dependencies. The first build takes longer because Dune also builds the compiler.
+
+Install a C compiler, `make`, Git, `curl`, and `pkg-config`. Install the native SDL libraries
+separately. `pkg-config` finds their headers and libraries.
 
 Use these versions or later at build time and run time. Install only the add-ons you need.
 
@@ -45,13 +49,6 @@ Use these versions or later at build time and run time. Install only the add-ons
 | SDL3_mixer | 3.2.6 |
 | SDL3_ttf | 3.2.2 |
 
-If you use `opam`, install the build tools in the active switch, which is your selected OCaml
-installation:
-
-```sh
-opam install 'dune>=3.25' dune-configurator conf-pkg-config
-```
-
 If `pkg-config` cannot find SDL under `/usr/local`, add that search path. Before a full build, make
 sure that `pkg-config` reports supported versions of all four libraries.
 
@@ -60,34 +57,57 @@ export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_
 pkg-config --modversion sdl3 sdl3-image sdl3-mixer sdl3-ttf
 ```
 
-From the repository root, build and install all four packages:
+From the repository root, build all four packages:
 
 ```sh
 dune build @install
-dune install --prefix "$(opam var prefix)"
 ```
 
-If you only need the core, build and install `sdl3` alone. It does not need any of the add-on
-libraries.
+If you only need the core, build `sdl3.install`. This target does not need SDL add-on libraries.
 
 ```sh
-dune build -p sdl3 @install
-dune install --prefix "$(opam var prefix)" sdl3
+dune build sdl3.install
 ```
 
-If you install outside opam, give `dune install --prefix` an absolute path. Add its `lib` directory
-to `OCAMLPATH`. For dynamically linked bytecode, add `lib/stublibs` to `CAML_LD_LIBRARY_PATH`. Your
-system must also be able to load the SDL shared libraries at run time.
+These commands build inside the workspace. You do not need to install the bindings to run the
+examples. If you change the dependencies, run `dune pkg lock` to refresh the lock directory. The
+optional [Music Player example](examples/music_player/README.md#run-the-player) uses a separate lock
+with FFTW.
 
-## Get started
+## Use `sdl3` in a Dune project
 
-List `sdl3` and any add-ons you use in your `dune` file. For a program that uses only the core:
+Declare `sdl3` as a dependency of your application. A pin selects the source of a package. This
+`dune-project` pins `sdl3` to release `0.2.0`:
+
+```lisp
+(lang dune 3.25)
+(name example)
+
+(package
+ (name example)
+ (depends sdl3))
+
+(pin
+ (url "git+https://github.com/ska80/ocaml-sdl3.git#0.2.0")
+ (package
+  (name sdl3)
+  (version 0.2.0)))
+```
+
+To use an add-on, declare it as a dependency and pin it to the same release. List the libraries you
+use in your `dune` file. For a program that uses only the core:
 
 ```lisp
 (executable
  (name main)
  (libraries sdl3))
 ```
+
+In your application's directory, run `dune pkg lock`, then `dune build`. Dune builds `sdl3` as a
+locked dependency. Install the native SDL libraries on the build machine and the machine that runs
+your program.
+
+## Run an example
 
 Run the [Basic example](examples/basic/basic.ml) from the repository root. Press `Esc` or close the
 window to exit.

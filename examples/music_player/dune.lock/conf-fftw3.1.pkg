@@ -1,0 +1,43 @@
+(version 1)
+
+(build
+ (all_platforms ((action (run pkg-config fftw3)))))
+
+(depends
+ (all_platforms (conf-pkg-config)))
+
+(depexts
+ ((libfftw3-dev)
+  (or_absorb_undefined_var
+   (= %{os_family} debian)
+   (= %{os_family} ubuntu)))
+ ((fftw)
+  (= %{os_family} arch))
+ ((fftw-devel)
+  (= %{os_distribution} centos))
+ ((fftw-dev)
+  (= %{os_distribution} alpine))
+ ((fftw-devel)
+  (= %{os_family} fedora))
+ ((fftw-devel)
+  (= %{os_distribution} rhel))
+ ((libfftw-devel)
+  (= %{os_distribution} mageia))
+ ((fftw3-devel)
+  (or_absorb_undefined_var
+   (= %{os_family} suse)
+   (= %{os_family} opensuse)))
+ ((fftw-devel)
+  (= %{os_distribution} ol))
+ ((math/fftw3)
+  (= %{os} freebsd))
+ ((math/fftw3)
+  (= %{os} openbsd))
+ ((fftw)
+  (and_absorb_undefined_var
+   (= %{os} macos)
+   (= %{os_distribution} homebrew)))
+ ((fftw3)
+  (and_absorb_undefined_var
+   (= %{os} win32)
+   (= %{os_distribution} cygwinports))))

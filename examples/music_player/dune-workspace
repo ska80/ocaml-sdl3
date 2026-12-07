@@ -1,0 +1,12 @@
+(lang dune 3.25)
+
+(pkg enabled)
+
+(lock_dir
+ (path examples/music_player/dune.lock)
+ (solver_env
+  (with-dev-setup true)))
+
+(context
+ (default
+  (lock_dir examples/music_player/dune.lock)))

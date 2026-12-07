@@ -35,7 +35,11 @@
  (description
   "Load audio files, control playback tracks, and mix audio to a device or a buffer in memory.")
  (tags (sdl3 audio multimedia))
- (depends (sdl3 (= :version)) dune-configurator conf-pkg-config))
+ (depends
+  (sdl3 (= :version))
+  dune-configurator
+  conf-pkg-config
+  (fftw3 :with-dev-setup)))
 
 (package
  (name sdl3-ttf)
