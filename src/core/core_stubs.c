@@ -7,6 +7,26 @@
 
 #include <math.h>
 
+/* Copy ordinary OCaml bytes without entering SDL or releasing the runtime. */
+
+CAMLprim value osdl_byte_buffer_blit_string(value src, value src_pos, value dst, value dst_pos,
+                                            value length) {
+    CAMLparam5(src, src_pos, dst, dst_pos, length);
+
+    intnat source = Long_val(src_pos), target = Long_val(dst_pos), count = Long_val(length);
+    intnat src_size = (intnat)caml_string_length(src), dst_size = Caml_ba_array_val(dst)->dim[0];
+
+    if (source < 0 || source > src_size || target < 0 || target > dst_size || count < 0 ||
+        count > src_size - source || count > dst_size - target)
+        caml_invalid_argument("Sdl3.Byte_buffer.blit_string: range outside storage");
+
+    if (count != 0)
+        memcpy((unsigned char*)Caml_ba_data_val(dst) + target, String_val(src) + source,
+               (size_t)count);
+
+    CAMLreturn(Val_unit);
+}
+
 /* SDL context and main thread. */
 
 static SDL_ThreadID main_thread;

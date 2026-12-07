@@ -5,6 +5,12 @@ type version = { major : int; minor : int; patch : int }
 type byte_buffer =
   (int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Array1.t
 
+module Byte_buffer = struct
+  external blit_string :
+    string -> src_pos:int -> byte_buffer -> dst_pos:int -> length:int -> unit
+    = "osdl_byte_buffer_blit_string"
+end
+
 type context
 
 type subsystem =

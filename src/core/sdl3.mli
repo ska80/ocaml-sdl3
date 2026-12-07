@@ -12,6 +12,17 @@ type byte_buffer =
   (int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Array1.t
 (** A one-dimensional bigarray of unsigned bytes. *)
 
+module Byte_buffer : sig
+  val blit_string :
+    string -> src_pos:int -> byte_buffer -> dst_pos:int -> length:int -> unit
+  (** Copy [length] bytes from the string into the buffer. Offsets count bytes
+      from zero. Raise [Invalid_argument] before writing if either range is
+      outside its storage. A zero-length copy can start at either end. Take
+      linear time without an intermediate buffer. No SDL context is needed. Safe
+      on any thread. The caller must own the destination range during the copy.
+  *)
+end
+
 val version : unit -> version
 (** The version of the loaded SDL library. Safe on any thread. *)
 
