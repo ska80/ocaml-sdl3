@@ -2987,8 +2987,15 @@ module Timer : sig
   (** Time calls are safe on any thread. *)
 
   val ticks_ns : unit -> int64
+
   val ticks_ms : unit -> int64
 
   val delay_ns : int64 -> unit
   (** Sleep for at least this many nanoseconds. Other OCaml threads can run. *)
+
+  val delay_precise_ns : int64 -> unit
+  (** Wait as close as possible to the requested nanoseconds. SDL can busy wait,
+      and the operating system can delay the return. Other OCaml threads can
+      run. No SDL context is needed. Raise [Invalid_argument] for a negative
+      duration. *)
 end

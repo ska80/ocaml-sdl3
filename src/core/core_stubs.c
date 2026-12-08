@@ -3314,3 +3314,17 @@ CAMLprim value osdl_delay_ns(int64_t ns) {
 CAMLprim value osdl_delay_ns_byte(value ns) {
     return osdl_delay_ns(Int64_val(ns));
 }
+
+CAMLprim value osdl_delay_precise_ns(int64_t ns) {
+    if (ns < 0) caml_invalid_argument("Sdl3.Timer.delay_precise_ns: duration must not be negative");
+
+    caml_release_runtime_system();
+    SDL_DelayPrecise((Uint64)ns);
+    caml_acquire_runtime_system();
+
+    return Val_unit;
+}
+
+CAMLprim value osdl_delay_precise_ns_byte(value ns) {
+    return osdl_delay_precise_ns(Int64_val(ns));
+}

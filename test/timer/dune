@@ -1,0 +1,11 @@
+(test
+ (name timer_test)
+ (package sdl3)
+ (libraries sdl3)
+ (modes exe byte_complete))
+
+(rule
+ (alias runtest)
+ (package sdl3)
+ (action
+  (run ./timer_test.bc.exe)))

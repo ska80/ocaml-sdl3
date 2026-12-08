@@ -40,6 +40,10 @@ native and bytecode tests also check pixel row copies, lock cleanup, and upload 
 from indexed sprites. A scaled indexed copy must skip only the key index, even if another index has
 the same color. The tests need no window or add-on.
 
+Run `dune runtest --force test/timer` to test precise delays in native code and bytecode. The tests
+cover negative and zero durations. They check a short wait on the main domain and a worker domain
+without starting SDL. They do not set an upper limit on delay time.
+
 Run `dune runtest --force test/image_data` to test BMP loads on worker domains. The tests compare
 pixels from files and memory buffers. They test a shutdown attempt during a load, cleanup after a
 failed load, and texture upload on the main thread. They need no window or add-on.

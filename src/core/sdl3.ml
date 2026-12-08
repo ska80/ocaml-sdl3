@@ -2176,4 +2176,7 @@ module Timer = struct
 
   external delay_ns : (int64[@unboxed]) -> unit
     = "osdl_delay_ns_byte" "osdl_delay_ns"
+
+  external delay_precise_ns : (int64[@unboxed]) -> unit
+    = "osdl_delay_precise_ns_byte" "osdl_delay_precise_ns"
 end
