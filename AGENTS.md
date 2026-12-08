@@ -8,3 +8,8 @@
 - Keep C field and constructor order in sync with OCaml types.
 - Keep each add-on independent. Do not make `sdl3` link to any add-on.
 - Add tests for new APIs. Run `dune build @install` and `dune runtest`.
+- After implementing changes, format all new or modified project source files, including tests,
+  examples, and benchmarks, before running final checks or committing. Use `ocamlformat --inplace`
+  for `.ml` and `.mli` files and `clang-format -i` for C source and header files, with the
+  repository's `.ocamlformat` and `.clang-format` configurations. Use the appropriate formatter for
+  other source languages. Do not format generated files or vendored sources.

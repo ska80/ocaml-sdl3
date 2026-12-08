@@ -2998,4 +2998,13 @@ module Timer : sig
       and the operating system can delay the return. Other OCaml threads can
       run. No SDL context is needed. Raise [Invalid_argument] for a negative
       duration. *)
+
+  val spin_until_ns : deadline_ns:int64 -> max_spin_ns:int64 -> bool
+  (** Check an absolute deadline on the [ticks_ns] clock. Return [true] if it
+      has already passed. Return [false] without waiting if more than
+      [max_spin_ns] nanoseconds remain. Otherwise, poll the clock in native code
+      until the deadline and return [true]. Polling uses CPU time, so use a
+      short limit. The operating system can delay the return. Other OCaml
+      threads can run during the wait. No SDL context is needed. Raise
+      [Invalid_argument] if either argument is negative. *)
 end

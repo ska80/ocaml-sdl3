@@ -3328,3 +3328,24 @@ CAMLprim value osdl_delay_precise_ns(int64_t ns) {
 CAMLprim value osdl_delay_precise_ns_byte(value ns) {
     return osdl_delay_precise_ns(Int64_val(ns));
 }
+
+CAMLprim value osdl_spin_until_ns(int64_t deadline_ns, int64_t max_spin_ns) {
+    if (deadline_ns < 0 || max_spin_ns < 0)
+        caml_invalid_argument(
+            "Sdl3.Timer.spin_until_ns: deadline and spin limit must not be negative");
+
+    Uint64 deadline = (Uint64)deadline_ns;
+    Uint64 now      = SDL_GetTicksNS();
+    if (now >= deadline) return Val_true;
+    if (deadline - now > (Uint64)max_spin_ns) return Val_false;
+
+    caml_release_runtime_system();
+    while (SDL_GetTicksNS() < deadline) {
+    }
+    caml_acquire_runtime_system();
+    return Val_true;
+}
+
+CAMLprim value osdl_spin_until_ns_byte(value deadline_ns, value max_spin_ns) {
+    return osdl_spin_until_ns(Int64_val(deadline_ns), Int64_val(max_spin_ns));
+}

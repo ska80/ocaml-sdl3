@@ -2179,4 +2179,8 @@ module Timer = struct
 
   external delay_precise_ns : (int64[@unboxed]) -> unit
     = "osdl_delay_precise_ns_byte" "osdl_delay_precise_ns"
+
+  external spin_until_ns :
+    deadline_ns:(int64[@unboxed]) -> max_spin_ns:(int64[@unboxed]) -> bool
+    = "osdl_spin_until_ns_byte" "osdl_spin_until_ns"
 end
