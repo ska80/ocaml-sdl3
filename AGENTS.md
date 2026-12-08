@@ -1,5 +1,7 @@
 # Implementation guide
 
+Do not commit without approval. Leave changes unstaged for the owner to review and stage.
+
 - Read the installed SDL3 headers before you bind a function.
 - Keep native handles abstract and release them explicitly on the main thread.
 - Match SDL ownership rules. Release child handles before their parents.
