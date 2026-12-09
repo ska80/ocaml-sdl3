@@ -9,6 +9,8 @@ Do not commit without approval. Leave changes unstaged for the owner to review a
 - Root OCaml values across C allocations. Do not call SDL from garbage collector finalizers.
 - Keep C field and constructor order in sync with OCaml types.
 - Keep each add-on independent. Do not make `sdl3` link to any add-on.
+- Use the Dune executable on `PATH`. Manage the project toolchain and dependencies with `dune.lock`,
+  not Opam.
 - Add tests for new APIs. Run `dune build @install` and `dune runtest`.
 - After implementing changes, format all new or modified project source files, including tests,
   examples, and benchmarks, before running final checks or committing. Use `ocamlformat --inplace`
