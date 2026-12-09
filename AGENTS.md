@@ -17,3 +17,11 @@ Do not commit without approval. Leave changes unstaged for the owner to review a
   for `.ml` and `.mli` files and `clang-format -i` for C source and header files, with the
   repository's `.ocamlformat` and `.clang-format` configurations. Use the appropriate formatter for
   other source languages. Do not format generated files or vendored sources.
+
+## Pre-stable API
+
+- Remove redundant APIs before the first stable release instead of keeping deprecation wrappers.
+  Update in-tree callers, examples, tests, and documentation in the same change.
+- Make copies and other expensive operations explicit in their names and contracts. Do not hide a
+  snapshot in a routine getter.
+- Keep distinct ownership and lifetime choices when both are useful.
